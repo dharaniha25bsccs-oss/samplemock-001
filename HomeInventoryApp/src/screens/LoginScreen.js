@@ -13,14 +13,26 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
+import { validateLoginForm } from '../utils/validation';
 
 export default function LoginScreen({ navigation }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [touched, setTouched] = useState({ email: false, password: false });
   const passwordRef = useRef(null);
 
+  const { errors, isValid } = validateLoginForm({ email, password });
+
+  const markTouched = (field) => {
+    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+  };
+
   const handleLogin = () => {
+    if (!isValid) {
+      setTouched({ email: true, password: true });
+      return;
+    }
     Keyboard.dismiss();
     console.log('Login entered values:', { email: email.trim(), password });
   };
@@ -65,6 +77,8 @@ export default function LoginScreen({ navigation }) {
               label="Email"
               value={email}
               onChangeText={setEmail}
+              onBlur={() => markTouched('email')}
+              error={touched.email ? errors.email : ''}
               placeholder="you@example.com"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -81,6 +95,8 @@ export default function LoginScreen({ navigation }) {
               label="Password"
               value={password}
               onChangeText={setPassword}
+              onBlur={() => markTouched('password')}
+              error={touched.password ? errors.password : ''}
               placeholder="Enter your password"
               secureTextEntry={!showPassword}
               autoCapitalize="none"
@@ -93,7 +109,7 @@ export default function LoginScreen({ navigation }) {
               rightAccessory={passwordToggle}
             />
 
-            <AppButton title="Login" onPress={handleLogin} />
+            <AppButton title="Login" onPress={handleLogin} disabled={!isValid} />
 
             <View style={styles.registerRow}>
               <Text style={styles.registerPrompt}>Don&apos;t have an account? </Text>

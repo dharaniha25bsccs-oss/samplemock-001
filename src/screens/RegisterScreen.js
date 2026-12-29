@@ -13,6 +13,7 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
+import { validateRegisterForm } from '../utils/validation';
 
 export default function RegisterScreen({ navigation }) {
   const [fullName, setFullName] = useState('');
@@ -21,12 +22,33 @@ export default function RegisterScreen({ navigation }) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [touched, setTouched] = useState({
+    fullName: false,
+    email: false,
+    password: false,
+    confirmPassword: false,
+  });
 
   const emailRef = useRef(null);
   const passwordRef = useRef(null);
   const confirmPasswordRef = useRef(null);
 
+  const { errors, isValid } = validateRegisterForm({
+    fullName,
+    email,
+    password,
+    confirmPassword,
+  });
+
+  const markTouched = (field) => {
+    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+  };
+
   const handleRegister = () => {
+    if (!isValid) {
+      setTouched({ fullName: true, email: true, password: true, confirmPassword: true });
+      return;
+    }
     Keyboard.dismiss();
     console.log('Register entered values:', {
       fullName: fullName.trim(),
@@ -87,6 +109,8 @@ export default function RegisterScreen({ navigation }) {
               label="Full Name"
               value={fullName}
               onChangeText={setFullName}
+              onBlur={() => markTouched('fullName')}
+              error={touched.fullName ? errors.fullName : ''}
               placeholder="Jane Doe"
               autoCapitalize="words"
               autoComplete="name"
@@ -101,6 +125,8 @@ export default function RegisterScreen({ navigation }) {
               label="Email"
               value={email}
               onChangeText={setEmail}
+              onBlur={() => markTouched('email')}
+              error={touched.email ? errors.email : ''}
               placeholder="you@example.com"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -117,6 +143,8 @@ export default function RegisterScreen({ navigation }) {
               label="Password"
               value={password}
               onChangeText={setPassword}
+              onBlur={() => markTouched('password')}
+              error={touched.password ? errors.password : ''}
               placeholder="Create a password"
               secureTextEntry={!showPassword}
               autoCapitalize="none"
@@ -134,6 +162,8 @@ export default function RegisterScreen({ navigation }) {
               label="Confirm Password"
               value={confirmPassword}
               onChangeText={setConfirmPassword}
+              onBlur={() => markTouched('confirmPassword')}
+              error={touched.confirmPassword ? errors.confirmPassword : ''}
               placeholder="Re-enter your password"
               secureTextEntry={!showConfirmPassword}
               autoCapitalize="none"
@@ -147,7 +177,7 @@ export default function RegisterScreen({ navigation }) {
               containerStyle={styles.lastInput}
             />
 
-            <AppButton title="Register" onPress={handleRegister} />
+            <AppButton title="Register" onPress={handleRegister} disabled={!isValid} />
 
             <View style={styles.loginRow}>
               <Text style={styles.loginPrompt}>Already have an account? </Text>
