@@ -14,8 +14,10 @@ import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
 import { validateRegisterForm } from '../utils/validation';
+import { useAuth } from '../context/AuthContext';
 
 export default function RegisterScreen({ navigation }) {
+  const { register } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +30,9 @@ export default function RegisterScreen({ navigation }) {
     password: false,
     confirmPassword: false,
   });
+  const [authError, setAuthError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const emailRef = useRef(null);
   const passwordRef = useRef(null);
@@ -44,18 +49,30 @@ export default function RegisterScreen({ navigation }) {
     setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
   };
 
-  const handleRegister = () => {
-    if (!isValid) {
+  const handleRegister = async () => {
+    if (!isValid || isSubmitting) {
       setTouched({ fullName: true, email: true, password: true, confirmPassword: true });
       return;
     }
     Keyboard.dismiss();
-    console.log('Register entered values:', {
-      fullName: fullName.trim(),
-      email: email.trim(),
-      password,
-      confirmPassword,
-    });
+    setAuthError(null);
+    setSuccessMessage('');
+    setIsSubmitting(true);
+
+    try {
+      const result = await register({ fullName, email, password });
+      if (result.success) {
+        console.log('Registered user:', result.user);
+        setSuccessMessage(`Account created for ${result.user.fullName}! You are now logged in.`);
+      } else {
+        setAuthError({ field: result.field, message: result.error });
+      }
+    } catch (error) {
+      console.error('Unexpected registration error:', error);
+      setAuthError({ field: null, message: 'Something went wrong. Please try again.' });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const passwordToggle = (
@@ -79,6 +96,10 @@ export default function RegisterScreen({ navigation }) {
       <Text style={styles.toggleText}>{showConfirmPassword ? 'Hide' : 'Show'}</Text>
     </Pressable>
   );
+
+  const emailError =
+    (authError?.field === 'email' ? authError.message : '') ||
+    (touched.email ? errors.email : '');
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -108,7 +129,10 @@ export default function RegisterScreen({ navigation }) {
             <AppTextInput
               label="Full Name"
               value={fullName}
-              onChangeText={setFullName}
+              onChangeText={(text) => {
+                setFullName(text);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('fullName')}
               error={touched.fullName ? errors.fullName : ''}
               placeholder="Jane Doe"
@@ -124,9 +148,13 @@ export default function RegisterScreen({ navigation }) {
               ref={emailRef}
               label="Email"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(text) => {
+                setEmail(text);
+                setAuthError(null);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('email')}
-              error={touched.email ? errors.email : ''}
+              error={emailError}
               placeholder="you@example.com"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -142,7 +170,10 @@ export default function RegisterScreen({ navigation }) {
               ref={passwordRef}
               label="Password"
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(text) => {
+                setPassword(text);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('password')}
               error={touched.password ? errors.password : ''}
               placeholder="Create a password"
@@ -161,7 +192,10 @@ export default function RegisterScreen({ navigation }) {
               ref={confirmPasswordRef}
               label="Confirm Password"
               value={confirmPassword}
-              onChangeText={setConfirmPassword}
+              onChangeText={(text) => {
+                setConfirmPassword(text);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('confirmPassword')}
               error={touched.confirmPassword ? errors.confirmPassword : ''}
               placeholder="Re-enter your password"
@@ -177,7 +211,23 @@ export default function RegisterScreen({ navigation }) {
               containerStyle={styles.lastInput}
             />
 
-            <AppButton title="Register" onPress={handleRegister} disabled={!isValid} />
+            {authError && !authError.field ? (
+              <Text style={styles.generalError} accessibilityRole="alert">
+                {authError.message}
+              </Text>
+            ) : null}
+
+            {successMessage ? (
+              <Text style={styles.successMessage} accessibilityRole="text">
+                {successMessage}
+              </Text>
+            ) : null}
+
+            <AppButton
+              title="Register"
+              onPress={handleRegister}
+              disabled={!isValid || isSubmitting}
+            />
 
             <View style={styles.loginRow}>
               <Text style={styles.loginPrompt}>Already have an account? </Text>
@@ -261,6 +311,20 @@ const styles = StyleSheet.create({
     color: colors.primary,
     paddingVertical: spacing.xs,
     paddingHorizontal: spacing.sm,
+  },
+  generalError: {
+    marginBottom: spacing.md,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.danger,
+    textAlign: 'center',
+  },
+  successMessage: {
+    marginBottom: spacing.md,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.success,
+    textAlign: 'center',
   },
   pressed: {
     opacity: 0.7,

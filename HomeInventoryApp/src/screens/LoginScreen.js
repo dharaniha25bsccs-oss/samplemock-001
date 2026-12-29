@@ -14,12 +14,17 @@ import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
 import { validateLoginForm } from '../utils/validation';
+import { useAuth } from '../context/AuthContext';
 
 export default function LoginScreen({ navigation }) {
+  const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [touched, setTouched] = useState({ email: false, password: false });
+  const [authError, setAuthError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const passwordRef = useRef(null);
 
   const { errors, isValid } = validateLoginForm({ email, password });
@@ -28,13 +33,30 @@ export default function LoginScreen({ navigation }) {
     setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
   };
 
-  const handleLogin = () => {
-    if (!isValid) {
+  const handleLogin = async () => {
+    if (!isValid || isSubmitting) {
       setTouched({ email: true, password: true });
       return;
     }
     Keyboard.dismiss();
-    console.log('Login entered values:', { email: email.trim(), password });
+    setAuthError(null);
+    setSuccessMessage('');
+    setIsSubmitting(true);
+
+    try {
+      const result = await login({ email, password });
+      if (result.success) {
+        console.log('Logged in user:', result.user);
+        setSuccessMessage(`Welcome back, ${result.user.fullName}! You are logged in.`);
+      } else {
+        setAuthError({ field: result.field, message: result.error });
+      }
+    } catch (error) {
+      console.error('Unexpected login error:', error);
+      setAuthError({ field: null, message: 'Something went wrong. Please try again.' });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const passwordToggle = (
@@ -47,6 +69,13 @@ export default function LoginScreen({ navigation }) {
       <Text style={styles.toggleText}>{showPassword ? 'Hide' : 'Show'}</Text>
     </Pressable>
   );
+
+  const emailError =
+    (authError?.field === 'email' ? authError.message : '') ||
+    (touched.email ? errors.email : '');
+  const passwordError =
+    (authError?.field === 'password' ? authError.message : '') ||
+    (touched.password ? errors.password : '');
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -76,9 +105,13 @@ export default function LoginScreen({ navigation }) {
             <AppTextInput
               label="Email"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(text) => {
+                setEmail(text);
+                setAuthError(null);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('email')}
-              error={touched.email ? errors.email : ''}
+              error={emailError}
               placeholder="you@example.com"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -94,9 +127,13 @@ export default function LoginScreen({ navigation }) {
               ref={passwordRef}
               label="Password"
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(text) => {
+                setPassword(text);
+                setAuthError(null);
+                setSuccessMessage('');
+              }}
               onBlur={() => markTouched('password')}
-              error={touched.password ? errors.password : ''}
+              error={passwordError}
               placeholder="Enter your password"
               secureTextEntry={!showPassword}
               autoCapitalize="none"
@@ -109,7 +146,23 @@ export default function LoginScreen({ navigation }) {
               rightAccessory={passwordToggle}
             />
 
-            <AppButton title="Login" onPress={handleLogin} disabled={!isValid} />
+            {authError && !authError.field ? (
+              <Text style={styles.generalError} accessibilityRole="alert">
+                {authError.message}
+              </Text>
+            ) : null}
+
+            {successMessage ? (
+              <Text style={styles.successMessage} accessibilityRole="text">
+                {successMessage}
+              </Text>
+            ) : null}
+
+            <AppButton
+              title="Login"
+              onPress={handleLogin}
+              disabled={!isValid || isSubmitting}
+            />
 
             <View style={styles.registerRow}>
               <Text style={styles.registerPrompt}>Don&apos;t have an account? </Text>
@@ -190,6 +243,20 @@ const styles = StyleSheet.create({
     color: colors.primary,
     paddingVertical: spacing.xs,
     paddingHorizontal: spacing.sm,
+  },
+  generalError: {
+    marginBottom: spacing.md,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.danger,
+    textAlign: 'center',
+  },
+  successMessage: {
+    marginBottom: spacing.md,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.success,
+    textAlign: 'center',
   },
   pressed: {
     opacity: 0.7,
