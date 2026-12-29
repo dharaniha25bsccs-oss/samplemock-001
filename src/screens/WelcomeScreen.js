@@ -4,12 +4,10 @@ import {
   View,
   Text,
   StyleSheet,
-  Pressable,
   StatusBar,
 } from 'react-native';
-import theme from '../theme/theme';
-
-const { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } = theme;
+import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
+import AppButton from '../components/AppButton';
 
 export default function WelcomeScreen({ onLogin, onRegister }) {
   return (
@@ -45,31 +43,19 @@ export default function WelcomeScreen({ onLogin, onRegister }) {
         </View>
 
         <View style={styles.actions}>
-          <Pressable
-            style={({ pressed }) => [
-              styles.button,
-              styles.primaryButton,
-              pressed && styles.buttonPressed,
-            ]}
+          <AppButton
+            title="Login"
             onPress={onLogin}
-            accessibilityRole="button"
+            style={styles.actionButton}
             accessibilityLabel="Log in"
-          >
-            <Text style={styles.primaryButtonText}>Login</Text>
-          </Pressable>
+          />
 
-          <Pressable
-            style={({ pressed }) => [
-              styles.button,
-              styles.secondaryButton,
-              pressed && styles.buttonPressed,
-            ]}
+          <AppButton
+            title="Register"
+            variant="secondary"
             onPress={onRegister}
-            accessibilityRole="button"
-            accessibilityLabel="Register"
-          >
-            <Text style={styles.secondaryButtonText}>Register</Text>
-          </Pressable>
+            style={styles.actionButton}
+          />
 
           <Text style={styles.footerNote}>
             Keep track of what matters, all in one place.
@@ -227,39 +213,8 @@ const styles = StyleSheet.create({
     width: '100%',
     paddingTop: spacing.lg,
   },
-  button: {
-    minHeight: 52,
-    borderRadius: borderRadius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
+  actionButton: {
     marginBottom: spacing.sm,
-  },
-  buttonPressed: {
-    opacity: 0.92,
-    transform: [{ scale: 0.99 }],
-  },
-  primaryButton: {
-    backgroundColor: colors.primary,
-    ...shadows.sm,
-  },
-  primaryButtonText: {
-    color: colors.white,
-    fontSize: fontSizes.md,
-    fontWeight: fontWeights.semibold,
-    letterSpacing: 0.2,
-  },
-  secondaryButton: {
-    backgroundColor: colors.card,
-    borderWidth: 1.5,
-    borderColor: colors.primary,
-  },
-  secondaryButtonText: {
-    color: colors.primary,
-    fontSize: fontSizes.md,
-    fontWeight: fontWeights.semibold,
-    letterSpacing: 0.2,
   },
   footerNote: {
     marginTop: spacing.md,

@@ -2,14 +2,10 @@ import React, { useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import WelcomeScreen from './src/screens/WelcomeScreen';
 import LoginScreen from './src/screens/LoginScreen';
+import RegisterScreen from './src/screens/RegisterScreen';
 
 export default function App() {
   const [screen, setScreen] = useState('welcome');
-
-  const handleRegister = () => {
-    // Wire up navigation to the Register screen here.
-    console.log('Navigate to Register');
-  };
 
   return (
     <>
@@ -17,12 +13,17 @@ export default function App() {
       {screen === 'login' ? (
         <LoginScreen
           onBack={() => setScreen('welcome')}
-          onRegister={handleRegister}
+          onRegister={() => setScreen('register')}
+        />
+      ) : screen === 'register' ? (
+        <RegisterScreen
+          onBack={() => setScreen('welcome')}
+          onLogin={() => setScreen('login')}
         />
       ) : (
         <WelcomeScreen
           onLogin={() => setScreen('login')}
-          onRegister={handleRegister}
+          onRegister={() => setScreen('register')}
         />
       )}
     </>

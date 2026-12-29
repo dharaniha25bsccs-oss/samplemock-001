@@ -5,13 +5,14 @@ import {
   ScrollView,
   View,
   Text,
-  TextInput,
-  StyleSheet,
   Pressable,
+  StyleSheet,
   StatusBar,
   Keyboard,
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
+import AppTextInput from '../components/AppTextInput';
+import AppButton from '../components/AppButton';
 
 export default function LoginScreen({ onBack, onRegister, onLogin }) {
   const [email, setEmail] = useState('');
@@ -28,6 +29,17 @@ export default function LoginScreen({ onBack, onRegister, onLogin }) {
       onLogin(credentials);
     }
   };
+
+  const passwordToggle = (
+    <Pressable
+      onPress={() => setShowPassword((prev) => !prev)}
+      accessibilityRole="button"
+      accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+      hitSlop={8}
+    >
+      <Text style={styles.toggleText}>{showPassword ? 'Hide' : 'Show'}</Text>
+    </Pressable>
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -56,66 +68,39 @@ export default function LoginScreen({ onBack, onRegister, onLogin }) {
           </View>
 
           <View style={styles.card}>
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Email</Text>
-              <TextInput
-                style={styles.input}
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                placeholderTextColor={colors.mutedText}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="email"
-                textContentType="emailAddress"
-                returnKeyType="next"
-                onSubmitEditing={() => passwordRef.current?.focus()}
-                accessibilityLabel="Email input"
-              />
-            </View>
+            <AppTextInput
+              label="Email"
+              value={email}
+              onChangeText={setEmail}
+              placeholder="you@example.com"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              textContentType="emailAddress"
+              returnKeyType="next"
+              onSubmitEditing={() => passwordRef.current?.focus()}
+              accessibilityLabel="Email input"
+            />
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Password</Text>
-              <View style={styles.passwordContainer}>
-                <TextInput
-                  ref={passwordRef}
-                  style={styles.passwordInput}
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="Enter your password"
-                  placeholderTextColor={colors.mutedText}
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="password"
-                  textContentType="password"
-                  returnKeyType="done"
-                  onSubmitEditing={handleLogin}
-                  accessibilityLabel="Password input"
-                />
-                <Pressable
-                  style={({ pressed }) => [styles.toggleButton, pressed && styles.pressed]}
-                  onPress={() => setShowPassword((prev) => !prev)}
-                  accessibilityRole="button"
-                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  <Text style={styles.toggleText}>{showPassword ? 'Hide' : 'Show'}</Text>
-                </Pressable>
-              </View>
-            </View>
+            <AppTextInput
+              ref={passwordRef}
+              label="Password"
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Enter your password"
+              secureTextEntry={!showPassword}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="password"
+              textContentType="password"
+              returnKeyType="done"
+              onSubmitEditing={handleLogin}
+              accessibilityLabel="Password input"
+              rightAccessory={passwordToggle}
+            />
 
-            <Pressable
-              style={({ pressed }) => [
-                styles.loginButton,
-                pressed && styles.primaryButtonPressed,
-              ]}
-              onPress={handleLogin}
-              accessibilityRole="button"
-              accessibilityLabel="Log in"
-            >
-              <Text style={styles.loginButtonText}>Login</Text>
-            </Pressable>
+            <AppButton title="Login" onPress={handleLogin} />
 
             <View style={styles.registerRow}>
               <Text style={styles.registerPrompt}>Don&apos;t have an account? </Text>
@@ -190,72 +175,15 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     ...shadows.card,
   },
-  inputGroup: {
-    marginBottom: spacing.lg,
-  },
-  label: {
-    fontSize: fontSizes.sm,
-    fontWeight: fontWeights.semibold,
-    color: colors.text,
-    marginBottom: spacing.xs,
-  },
-  input: {
-    minHeight: 52,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    borderRadius: borderRadius.md,
-    paddingHorizontal: spacing.md,
-    fontSize: fontSizes.md,
-    color: colors.text,
-    backgroundColor: colors.background,
-  },
-  passwordContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.background,
-    paddingRight: spacing.xs,
-  },
-  passwordInput: {
-    flex: 1,
-    minHeight: 48,
-    paddingHorizontal: spacing.md,
-    fontSize: fontSizes.md,
-    color: colors.text,
-  },
-  toggleButton: {
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    borderRadius: borderRadius.sm,
-  },
   toggleText: {
     fontSize: fontSizes.sm,
     fontWeight: fontWeights.semibold,
     color: colors.primary,
-  },
-  loginButton: {
-    minHeight: 52,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: spacing.xs,
-    ...shadows.sm,
-  },
-  primaryButtonPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
   },
   pressed: {
     opacity: 0.7,
-  },
-  loginButtonText: {
-    fontSize: fontSizes.md,
-    fontWeight: fontWeights.semibold,
-    color: colors.white,
-    letterSpacing: 0.2,
   },
   registerRow: {
     flexDirection: 'row',
