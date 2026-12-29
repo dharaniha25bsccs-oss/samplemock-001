@@ -9,7 +9,7 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
 
-export default function WelcomeScreen({ onLogin, onRegister }) {
+export default function WelcomeScreen({ navigation }) {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
@@ -45,7 +45,7 @@ export default function WelcomeScreen({ onLogin, onRegister }) {
         <View style={styles.actions}>
           <AppButton
             title="Login"
-            onPress={onLogin}
+            onPress={() => navigation.navigate('Login')}
             style={styles.actionButton}
             accessibilityLabel="Log in"
           />
@@ -53,7 +53,7 @@ export default function WelcomeScreen({ onLogin, onRegister }) {
           <AppButton
             title="Register"
             variant="secondary"
-            onPress={onRegister}
+            onPress={() => navigation.navigate('Register')}
             style={styles.actionButton}
           />
 

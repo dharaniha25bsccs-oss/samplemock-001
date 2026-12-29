@@ -14,7 +14,7 @@ import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
 
-export default function RegisterScreen({ onBack, onLogin, onRegister }) {
+export default function RegisterScreen({ navigation }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,17 +28,12 @@ export default function RegisterScreen({ onBack, onLogin, onRegister }) {
 
   const handleRegister = () => {
     Keyboard.dismiss();
-    const details = {
+    console.log('Register entered values:', {
       fullName: fullName.trim(),
       email: email.trim(),
       password,
       confirmPassword,
-    };
-    console.log('Register entered values:', details);
-
-    if (onRegister) {
-      onRegister(details);
-    }
+    });
   };
 
   const passwordToggle = (
@@ -72,16 +67,14 @@ export default function RegisterScreen({ onBack, onLogin, onRegister }) {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {onBack && (
-            <Pressable
-              style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
-              onPress={onBack}
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-            >
-              <Text style={styles.backButtonText}>‹ Back</Text>
-            </Pressable>
-          )}
+          <Pressable
+            style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
+            onPress={() => navigation.goBack()}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+          >
+            <Text style={styles.backButtonText}>‹ Back</Text>
+          </Pressable>
 
           <View style={styles.header}>
             <Text style={styles.brandLabel}>HomeInventory</Text>
@@ -159,7 +152,7 @@ export default function RegisterScreen({ onBack, onLogin, onRegister }) {
             <View style={styles.loginRow}>
               <Text style={styles.loginPrompt}>Already have an account? </Text>
               <Pressable
-                onPress={onLogin}
+                onPress={() => navigation.navigate('Login')}
                 accessibilityRole="link"
                 accessibilityLabel="Go to Login"
                 style={({ pressed }) => pressed && styles.pressed}
