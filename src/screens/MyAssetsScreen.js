@@ -42,7 +42,8 @@ export default function MyAssetsScreen({ navigation }) {
   }, [assets, searchQuery, selectedCategory]);
 
   const handleViewDetails = (asset) => {
-    console.log('View details for asset:', asset?.id, asset?.assetName);
+    if (!asset?.id) return;
+    navigation.navigate('AssetDetails', { assetId: asset.id });
   };
 
   const renderItem = ({ item }) => (

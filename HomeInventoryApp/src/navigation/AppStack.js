@@ -4,6 +4,7 @@ import { colors } from '../theme/theme';
 import DashboardScreen from '../screens/DashboardScreen';
 import MyAssetsScreen from '../screens/MyAssetsScreen';
 import AddAssetScreen from '../screens/AddAssetScreen';
+import AssetDetailsScreen from '../screens/AssetDetailsScreen';
 import ReportsScreen from '../screens/ReportsScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 
@@ -20,6 +21,7 @@ export default function AppStack() {
       <Stack.Screen name="Dashboard" component={DashboardScreen} />
       <Stack.Screen name="MyAssets" component={MyAssetsScreen} />
       <Stack.Screen name="AddAsset" component={AddAssetScreen} />
+      <Stack.Screen name="AssetDetails" component={AssetDetailsScreen} />
       <Stack.Screen name="Reports" component={ReportsScreen} />
       <Stack.Screen name="Profile" component={ProfileScreen} />
     </Stack.Navigator>

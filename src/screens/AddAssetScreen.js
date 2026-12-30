@@ -35,9 +35,32 @@ const INITIAL_FORM = {
   imageUri: '',
 };
 
-export default function AddAssetScreen({ navigation }) {
-  const { addAsset } = useAsset();
-  const [form, setForm] = useState(INITIAL_FORM);
+const toFormValues = (asset) => ({
+  assetName: asset?.assetName ?? '',
+  category: asset?.category ?? '',
+  brand: asset?.brand ?? '',
+  model: asset?.model ?? '',
+  serialNumber: asset?.serialNumber ?? '',
+  purchasePrice:
+    asset?.purchasePrice !== undefined && asset?.purchasePrice !== null
+      ? String(asset.purchasePrice)
+      : '',
+  purchaseDate: asset?.purchaseDate ?? '',
+  condition: asset?.condition ?? '',
+  description: asset?.description ?? '',
+  imageUri: asset?.imageUri ?? '',
+});
+
+export default function AddAssetScreen({ navigation, route }) {
+  const { addAsset, updateAsset, getAssetById } = useAsset();
+  const editingAssetId = route?.params?.assetId || null;
+  const isEditing = Boolean(editingAssetId);
+
+  const [form, setForm] = useState(() => {
+    if (!editingAssetId) return INITIAL_FORM;
+    const existingAsset = getAssetById(editingAssetId);
+    return existingAsset ? toFormValues(existingAsset) : INITIAL_FORM;
+  });
   const [errors, setErrors] = useState({});
   const [isSaving, setIsSaving] = useState(false);
 
@@ -130,11 +153,16 @@ export default function AddAssetScreen({ navigation }) {
       return;
     }
 
+    if (isEditing && !getAssetById(editingAssetId)) {
+      setErrors({ form: 'This asset could not be found. Please go back and try again.' });
+      return;
+    }
+
     Keyboard.dismiss();
     setIsSaving(true);
     setErrors({});
 
-    const result = await addAsset({
+    const assetFields = {
       assetName: form.assetName.trim(),
       category: form.category,
       brand: form.brand.trim(),
@@ -145,13 +173,18 @@ export default function AddAssetScreen({ navigation }) {
       condition: form.condition,
       description: form.description.trim(),
       imageUri: form.imageUri,
-    });
+    };
+
+    const result = isEditing
+      ? await updateAsset(editingAssetId, assetFields)
+      : await addAsset(assetFields);
 
     setIsSaving(false);
 
     if (result.success) {
-      console.log('Asset saved:', result.asset);
-      if (typeof navigation.popTo === 'function') {
+      if (isEditing) {
+        navigation.goBack();
+      } else if (typeof navigation.popTo === 'function') {
         navigation.popTo('MyAssets');
       } else {
         navigation.navigate('MyAssets');
@@ -185,9 +218,11 @@ export default function AddAssetScreen({ navigation }) {
           </Pressable>
 
           <View style={styles.header}>
-            <Text style={styles.title}>Add Asset</Text>
+            <Text style={styles.title}>{isEditing ? 'Edit Asset' : 'Add Asset'}</Text>
             <Text style={styles.subtitle}>
-              Register a household belonging to keep track of its value and details.
+              {isEditing
+                ? 'Update the details of this household belonging.'
+                : 'Register a household belonging to keep track of its value and details.'}
             </Text>
           </View>
 
@@ -381,7 +416,7 @@ export default function AddAssetScreen({ navigation }) {
             {errors.form ? <Text style={styles.formError}>{errors.form}</Text> : null}
 
             <AppButton
-              title={isSaving ? 'Saving...' : 'Save Asset'}
+              title={isSaving ? 'Saving...' : isEditing ? 'Save Changes' : 'Save Asset'}
               onPress={handleSave}
               disabled={isSaving}
             />
