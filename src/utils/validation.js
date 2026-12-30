@@ -63,3 +63,64 @@ export function validateRegisterForm({
   const isValid = Object.values(errors).every((error) => !error);
   return { errors, isValid };
 }
+
+export function validateAssetName(assetName = '') {
+  if (!assetName || !assetName.trim()) {
+    return 'Asset name is required';
+  }
+  return '';
+}
+
+export function validateAssetCategory(category = '') {
+  if (!category) {
+    return 'Please select a category';
+  }
+  return '';
+}
+
+export function validatePurchasePrice(purchasePrice = '') {
+  const trimmed = String(purchasePrice).trim();
+  if (!trimmed) {
+    return 'Purchase price is required';
+  }
+  const price = Number(trimmed);
+  if (!Number.isFinite(price) || price <= 0) {
+    return 'Purchase price must be greater than 0';
+  }
+  return '';
+}
+
+export function validatePurchaseDate(purchaseDate = '') {
+  const trimmed = purchaseDate.trim();
+  if (!trimmed) return '';
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) {
+    return 'Use YYYY-MM-DD format';
+  }
+
+  const [, year, month, day] = match;
+  const parsed = new Date(Number(year), Number(month) - 1, Number(day));
+  const isRealDate =
+    parsed.getFullYear() === Number(year) &&
+    parsed.getMonth() === Number(month) - 1 &&
+    parsed.getDate() === Number(day);
+
+  return isRealDate ? '' : 'Enter a valid calendar date';
+}
+
+export function validateAssetForm({
+  assetName = '',
+  category = '',
+  purchasePrice = '',
+  purchaseDate = '',
+} = {}) {
+  const errors = {
+    assetName: validateAssetName(assetName),
+    category: validateAssetCategory(category),
+    purchasePrice: validatePurchasePrice(purchasePrice),
+    purchaseDate: validatePurchaseDate(purchaseDate),
+  };
+  const isValid = Object.values(errors).every((error) => !error);
+  return { errors, isValid };
+}

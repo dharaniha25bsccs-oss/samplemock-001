@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -7,13 +7,11 @@ import {
   StyleSheet,
   StatusBar,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useFocusEffect } from '@react-navigation/native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
 import { useAuth } from '../context/AuthContext';
+import { useAsset } from '../context/AssetContext';
 
-const ASSETS_STORAGE_KEY = '@homeinventory/assets';
 const INSURANCE_COVERAGE_RATE = 0.8; // Recommended minimum coverage: 80% of replacement value
 
 const toAmount = (value) => {
@@ -37,36 +35,9 @@ const getTodayLabel = () =>
     year: 'numeric',
   });
 
-const loadAssets = async () => {
-  try {
-    const rawAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
-    const parsed = rawAssets ? JSON.parse(rawAssets) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
-
 export default function DashboardScreen({ navigation }) {
   const { user } = useAuth();
-  const [assets, setAssets] = useState([]);
-
-  useFocusEffect(
-    useCallback(() => {
-      let isActive = true;
-
-      const refreshAssets = async () => {
-        const storedAssets = await loadAssets();
-        if (isActive) setAssets(storedAssets);
-      };
-
-      refreshAssets();
-
-      return () => {
-        isActive = false;
-      };
-    }, []),
-  );
+  const { assets } = useAsset();
 
   const totalAssets = assets.length;
   const totalPurchaseValue = assets.reduce(

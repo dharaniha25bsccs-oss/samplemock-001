@@ -12,14 +12,13 @@ import {
   StatusBar,
   Keyboard,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
-import { sampleAssets } from '../utils/sampleAssets';
+import { useAsset } from '../context/AssetContext';
+import { validateAssetForm } from '../utils/validation';
 
-const ASSETS_STORAGE_KEY = '@homeinventory/assets';
 const CATEGORIES = ['Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 const CONDITIONS = ['New', 'Excellent', 'Good', 'Fair', 'Poor'];
 
@@ -36,20 +35,8 @@ const INITIAL_FORM = {
   imageUri: '',
 };
 
-const loadStoredAssets = async () => {
-  try {
-    const rawAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
-    if (!rawAssets) return sampleAssets;
-    const parsed = JSON.parse(rawAssets);
-    return Array.isArray(parsed) ? parsed : sampleAssets;
-  } catch {
-    return sampleAssets;
-  }
-};
-
-const createAssetId = () => `asset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
 export default function AddAssetScreen({ navigation }) {
+  const { addAsset } = useAsset();
   const [form, setForm] = useState(INITIAL_FORM);
   const [errors, setErrors] = useState({});
   const [isSaving, setIsSaving] = useState(false);
@@ -136,66 +123,41 @@ export default function AddAssetScreen({ navigation }) {
     updateField('imageUri', '');
   };
 
-  const validate = () => {
-    const nextErrors = {};
-
-    if (!form.assetName.trim()) nextErrors.assetName = 'Asset name is required';
-    if (!form.category) nextErrors.category = 'Please select a category';
-
-    if (form.purchasePrice.trim()) {
-      const price = Number(form.purchasePrice);
-      if (!Number.isFinite(price) || price < 0) {
-        nextErrors.purchasePrice = 'Enter a valid purchase price';
-      }
-    }
-
-    if (form.purchaseDate.trim()) {
-      const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(form.purchaseDate.trim());
-      const parsed = new Date(form.purchaseDate.trim());
-      if (!isValidDate || Number.isNaN(parsed.getTime())) {
-        nextErrors.purchaseDate = 'Use YYYY-MM-DD format';
-      }
-    }
-
-    return nextErrors;
-  };
-
   const handleSave = async () => {
-    const nextErrors = validate();
-    if (Object.keys(nextErrors).length > 0) {
+    const { errors: nextErrors, isValid } = validateAssetForm(form);
+    if (!isValid) {
       setErrors(nextErrors);
       return;
     }
 
     Keyboard.dismiss();
     setIsSaving(true);
+    setErrors({});
 
-    const newAsset = {
-      id: createAssetId(),
+    const result = await addAsset({
       assetName: form.assetName.trim(),
       category: form.category,
       brand: form.brand.trim(),
       model: form.model.trim(),
       serialNumber: form.serialNumber.trim(),
-      purchasePrice: form.purchasePrice.trim() ? Number(form.purchasePrice) : 0,
+      purchasePrice: Number(form.purchasePrice.trim()),
       purchaseDate: form.purchaseDate.trim(),
       condition: form.condition,
       description: form.description.trim(),
       imageUri: form.imageUri,
-      createdAt: new Date().toISOString(),
-    };
+    });
 
-    try {
-      const existingAssets = await loadStoredAssets();
-      const updatedAssets = [newAsset, ...existingAssets];
-      await AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(updatedAssets));
-      console.log('Asset saved:', newAsset);
-      navigation.goBack();
-    } catch (error) {
-      console.error('Failed to save asset:', error);
-      setErrors({ form: 'Could not save the asset. Please try again.' });
-    } finally {
-      setIsSaving(false);
+    setIsSaving(false);
+
+    if (result.success) {
+      console.log('Asset saved:', result.asset);
+      if (typeof navigation.popTo === 'function') {
+        navigation.popTo('MyAssets');
+      } else {
+        navigation.navigate('MyAssets');
+      }
+    } else {
+      setErrors({ form: result.error || 'Could not save the asset. Please try again.' });
     }
   };
 
@@ -353,7 +315,7 @@ export default function AddAssetScreen({ navigation }) {
 
             <AppTextInput
               ref={priceRef}
-              label="Purchase price"
+              label="Purchase price *"
               value={form.purchasePrice}
               onChangeText={(value) => updateField('purchasePrice', value)}
               placeholder="e.g. 1299.99"

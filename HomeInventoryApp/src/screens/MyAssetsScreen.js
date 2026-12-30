@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   SafeAreaView,
   View,
@@ -9,47 +9,16 @@ import {
   StyleSheet,
   StatusBar,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useFocusEffect } from '@react-navigation/native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AssetCard from '../components/AssetCard';
-import { sampleAssets } from '../utils/sampleAssets';
+import { useAsset } from '../context/AssetContext';
 
-const ASSETS_STORAGE_KEY = '@homeinventory/assets';
 const CATEGORIES = ['All', 'Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 
-const loadAssets = async () => {
-  try {
-    const rawAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
-    if (!rawAssets) return sampleAssets;
-    const parsed = JSON.parse(rawAssets);
-    return Array.isArray(parsed) ? parsed : sampleAssets;
-  } catch {
-    return sampleAssets;
-  }
-};
-
 export default function MyAssetsScreen({ navigation }) {
-  const [assets, setAssets] = useState([]);
+  const { assets, isLoading } = useAsset();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
-
-  useFocusEffect(
-    useCallback(() => {
-      let isActive = true;
-
-      const refreshAssets = async () => {
-        const storedAssets = await loadAssets();
-        if (isActive) setAssets(storedAssets);
-      };
-
-      refreshAssets();
-
-      return () => {
-        isActive = false;
-      };
-    }, []),
-  );
 
   const filteredAssets = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -154,12 +123,16 @@ export default function MyAssetsScreen({ navigation }) {
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <View style={styles.emptyState}>
-              <Text style={styles.emptyTitle}>No assets found</Text>
-              <Text style={styles.emptyText}>
-                {searchQuery.trim() || selectedCategory !== 'All'
-                  ? 'Try a different search or category filter.'
-                  : 'Tap the + button to add your first asset.'}
+              <Text style={styles.emptyTitle}>
+                {isLoading ? 'Loading assets...' : 'No assets found'}
               </Text>
+              {!isLoading ? (
+                <Text style={styles.emptyText}>
+                  {searchQuery.trim() || selectedCategory !== 'All'
+                    ? 'Try a different search or category filter.'
+                    : 'Tap the + button to add your first asset.'}
+                </Text>
+              ) : null}
             </View>
           }
         />

@@ -2,6 +2,7 @@ import React from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { AssetProvider } from './src/context/AssetContext';
 import AuthStack from './src/navigation/AuthStack';
 import AppStack from './src/navigation/AppStack';
 import LoadingScreen from './src/screens/LoadingScreen';
@@ -20,9 +21,11 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <NavigationContainer>
-          <RootNavigator />
-        </NavigationContainer>
+        <AssetProvider>
+          <NavigationContainer>
+            <RootNavigator />
+          </NavigationContainer>
+        </AssetProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );
