@@ -7,10 +7,12 @@ const AppTextInput = forwardRef(function AppTextInput(
     label,
     rightAccessory,
     error,
+    helperText,
     containerStyle,
     style,
     onFocus,
     onBlur,
+    accessibilityLabel,
     ...inputProps
   },
   ref,
@@ -31,6 +33,7 @@ const AppTextInput = forwardRef(function AppTextInput(
           ref={ref}
           style={[styles.input, style]}
           placeholderTextColor={colors.mutedText}
+          accessibilityLabel={accessibilityLabel || label}
           onFocus={(event) => {
             setIsFocused(true);
             if (onFocus) onFocus(event);
@@ -43,7 +46,13 @@ const AppTextInput = forwardRef(function AppTextInput(
         />
         {rightAccessory ? <View style={styles.accessory}>{rightAccessory}</View> : null}
       </View>
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {error ? (
+        <Text style={styles.errorText} accessibilityLiveRegion="polite">
+          {error}
+        </Text>
+      ) : helperText ? (
+        <Text style={styles.helperText}>{helperText}</Text>
+      ) : null}
     </View>
   );
 });
@@ -88,6 +97,13 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
     fontSize: fontSizes.xs,
     color: colors.danger,
+    lineHeight: 17,
+  },
+  helperText: {
+    marginTop: spacing.xs,
+    fontSize: fontSizes.xs,
+    color: colors.mutedText,
+    lineHeight: 17,
   },
 });
 

@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
   View,
   Text,
   TextInput,
-  Image,
   Pressable,
   Alert,
   KeyboardAvoidingView,
@@ -17,11 +16,17 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import AssetImage from '../components/AssetImage';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 import { ASSET_CATEGORIES, getCategoryStyle } from '../utils/categorySummary';
 import { calculateEstimatedValue } from '../utils/depreciation';
+import { FIELD_LIMITS, validateIncidentDate, validateTextLength } from '../utils/validation';
+import { useMountedRef } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 import {
   REPORT_TYPES,
   REPORT_TYPE_OPTIONS,
@@ -33,9 +38,16 @@ import {
 
 const PICKER_FILTERS = ['All', ...ASSET_CATEGORIES];
 
+const asSafeText = (value) => {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+};
+
 export default function ReportScreen({ navigation }) {
   const { user } = useAuth();
-  const { assets, isLoading } = useAsset();
+  const { assets, isLoading, error, loadErrorKind, refreshAssets, clearError } = useAsset();
   const { depreciationRates } = useDepreciationSettings();
 
   const [reportType, setReportType] = useState(REPORT_TYPES.INSURANCE);
@@ -43,7 +55,7 @@ export default function ReportScreen({ navigation }) {
   const [deselectedIds, setDeselectedIds] = useState([]);
   const [pickerFilter, setPickerFilter] = useState('All');
 
-  const [ownerName, setOwnerName] = useState(() => user?.fullName || '');
+  const [ownerName, setOwnerName] = useState(() => asSafeText(user?.fullName).slice(0, FIELD_LIMITS.fullName));
   const [policyNumber, setPolicyNumber] = useState('');
   const [authorityReference, setAuthorityReference] = useState('');
   const [incidentDate, setIncidentDate] = useState('');
@@ -52,11 +64,44 @@ export default function ReportScreen({ navigation }) {
 
   const [generatedReport, setGeneratedReport] = useState(null);
   const [actionMessage, setActionMessage] = useState('');
+  const [formError, setFormError] = useState('');
+  const [isCopying, setIsCopying] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  const copyLockRef = useRef(false);
+  const shareLockRef = useRef(false);
+  const navTapRef = useRef(0);
+  const mountedRef = useMountedRef();
+
+  const incidentDateError = useMemo(() => validateIncidentDate(incidentDate), [incidentDate]);
+  const ownerNameError = useMemo(
+    () => validateTextLength(ownerName, FIELD_LIMITS.fullName, 'Full name'),
+    [ownerName],
+  );
+  const referenceError = useMemo(
+    () =>
+      reportType === REPORT_TYPES.INSURANCE
+        ? validateTextLength(policyNumber, FIELD_LIMITS.policyNumber, 'Policy number')
+        : validateTextLength(authorityReference, FIELD_LIMITS.policeReference, 'Police reference'),
+    [reportType, policyNumber, authorityReference],
+  );
+  const locationError = useMemo(
+    () => validateTextLength(incidentLocation, FIELD_LIMITS.incidentLocation, 'Incident location'),
+    [incidentLocation],
+  );
+  const notesError = useMemo(
+    () => validateTextLength(notes, FIELD_LIMITS.reportNotes, 'Additional notes'),
+    [notes],
+  );
+  const hasDetailErrors = Boolean(
+    incidentDateError || ownerNameError || referenceError || locationError || notesError,
+  );
 
   const deselectedSet = useMemo(() => new Set(deselectedIds), [deselectedIds]);
 
   const selectedAssets = useMemo(
-    () => assets.filter((asset) => !deselectedSet.has(String(asset.id))),
+    () => assets.filter((asset) => asset && !deselectedSet.has(String(asset.id))),
     [assets, deselectedSet],
   );
 
@@ -66,8 +111,9 @@ export default function ReportScreen({ navigation }) {
   );
 
   const visiblePickerAssets = useMemo(() => {
-    if (pickerFilter === 'All') return assets;
-    return assets.filter((asset) => (asset?.category || 'Uncategorized') === pickerFilter);
+    const validAssets = assets.filter((asset) => asset && typeof asset === 'object');
+    if (pickerFilter === 'All') return validAssets;
+    return validAssets.filter((asset) => (asset.category || 'Uncategorized') === pickerFilter);
   }, [assets, pickerFilter]);
 
   const toggleAssetSelection = (assetId) => {
@@ -88,10 +134,25 @@ export default function ReportScreen({ navigation }) {
   };
 
   const handleGenerate = () => {
+    if (isLoading || loadErrorKind) {
+      setFormError('Please wait until your inventory has loaded successfully before generating a report.');
+      return;
+    }
     if (selectedAssets.length === 0) {
       Alert.alert(
         'No assets selected',
         'Select at least one asset to include in your report.',
+      );
+      return;
+    }
+    if (hasDetailErrors) {
+      setFormError(
+        incidentDateError ||
+          ownerNameError ||
+          referenceError ||
+          locationError ||
+          notesError ||
+          'Please check the report details above.',
       );
       return;
     }
@@ -100,30 +161,46 @@ export default function ReportScreen({ navigation }) {
       reportType,
       assets,
       selectedIds: selectedAssets.map((asset) => String(asset.id)),
-      ownerDetails: { fullName: ownerName },
-      incidentDetails: { policyNumber, authorityReference, incidentDate, incidentLocation, notes },
+      ownerDetails: { fullName: ownerName.trim() },
+      incidentDetails: {
+        policyNumber: policyNumber.trim(),
+        authorityReference: authorityReference.trim(),
+        incidentDate: incidentDate.trim(),
+        incidentLocation: incidentLocation.trim(),
+        notes: notes.trim(),
+      },
       depreciationConfig: depreciationRates,
     });
 
     setActionMessage('');
+    setFormError('');
     setGeneratedReport(report);
   };
 
   const handleCopyReport = async () => {
-    if (!generatedReport) return;
+    if (!generatedReport || copyLockRef.current) return;
+    copyLockRef.current = true;
+    setIsCopying(true);
     try {
       await Clipboard.setStringAsync(formatReportAsText(generatedReport));
-      setActionMessage(
-        'Report copied to clipboard. You can paste it into an email, document, or claim/police report form yourself.',
-      );
-    } catch (error) {
-      console.error('Failed to copy report:', error);
-      Alert.alert('Copy failed', 'Could not copy the report to your clipboard. Please try again.');
+      if (mountedRef.current) {
+        setActionMessage(
+          'Report copied to clipboard. You can paste it into an email, document, or claim/police report form yourself.',
+        );
+      }
+    } catch (copyError) {
+      console.error('Failed to copy report:', copyError);
+      if (mountedRef.current) {
+        Alert.alert('Copy failed', 'Could not copy the report to your clipboard. Please try again.');
+      }
+    } finally {
+      copyLockRef.current = false;
+      if (mountedRef.current) setIsCopying(false);
     }
   };
 
   const handleShareReport = async () => {
-    if (!generatedReport) return;
+    if (!generatedReport || shareLockRef.current) return;
 
     // Web does not expose React Native's native Share sheet — copy instead so nothing silently fails.
     if (Platform.OS === 'web' || typeof Share?.share !== 'function') {
@@ -131,20 +208,45 @@ export default function ReportScreen({ navigation }) {
       return;
     }
 
+    shareLockRef.current = true;
+    setIsSharing(true);
     try {
       await Share.share({
-        title: generatedReport.reportTitle,
-        subject: generatedReport.reportTitle,
+        title: String(generatedReport.reportTitle || 'Asset Report'),
+        subject: String(generatedReport.reportTitle || 'Asset Report'),
         message: formatReportAsText(generatedReport),
       });
-      setActionMessage(
-        'Share sheet closed. Review any message before sending — HomeInventory never submits reports for you.',
-      );
-    } catch (error) {
-      console.error('Failed to share report:', error);
-      Alert.alert('Could not open sharing', 'Please try Copy to Clipboard instead.');
+      if (mountedRef.current) {
+        setActionMessage(
+          'Share sheet closed. Review any message before sending — HomeInventory never submits reports for you.',
+        );
+      }
+    } catch (shareError) {
+      console.error('Failed to share report:', shareError);
+      if (mountedRef.current) {
+        Alert.alert('Could not open sharing', 'Please try Copy to Clipboard instead.');
+      }
+    } finally {
+      shareLockRef.current = false;
+      if (mountedRef.current) setIsSharing(false);
     }
   };
+
+  const handleRetryInventory = async () => {
+    if (isRetrying) return;
+    setIsRetrying(true);
+    try {
+      await refreshAssets();
+    } finally {
+      if (mountedRef.current) setIsRetrying(false);
+    }
+  };
+
+  const openAddAsset = () =>
+    navigateWithCooldown(navTapRef, navigation, 'AddAsset', undefined, 700);
+
+  const openPdfReport = () =>
+    navigateWithCooldown(navTapRef, navigation, 'PdfReport', undefined, 700);
 
   const handleBack = () => {
     if (generatedReport) {
@@ -183,6 +285,19 @@ export default function ReportScreen({ navigation }) {
     </View>
   );
 
+  const renderStorageErrorBanner = () =>
+    error ? (
+      <FeedbackBanner
+        type="error"
+        title={loadErrorKind ? "Couldn't load your inventory" : 'Inventory storage error'}
+        message={error}
+        actionLabel="Retry"
+        onAction={handleRetryInventory}
+        actionLoading={isRetrying}
+        onDismiss={loadErrorKind ? undefined : clearError}
+      />
+    ) : null;
+
   if (generatedReport) {
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -197,6 +312,7 @@ export default function ReportScreen({ navigation }) {
           )}
 
           {renderNoSubmissionBanner()}
+          {renderStorageErrorBanner()}
 
           {/* Document-style asset register */}
           <View style={styles.documentCard}>
@@ -240,23 +356,18 @@ export default function ReportScreen({ navigation }) {
 
             {generatedReport.items.map((item, index) => (
               <View key={String(item.id ?? index)} style={styles.registerItemCard}>
-                {item.imageUri ? (
-                  <Image
-                    source={{ uri: item.imageUri }}
-                    style={styles.registerPhoto}
-                    resizeMode="cover"
-                    accessibilityLabel={`Photograph of ${item.assetName}`}
-                  />
-                ) : (
-                  <View style={[styles.registerPhoto, styles.photoPlaceholder]}>
-                    <Text style={styles.photoPlaceholderIcon}>📷</Text>
-                    <Text style={styles.photoPlaceholderText}>No photograph on file</Text>
-                  </View>
-                )}
+                <AssetImage
+                  uri={typeof item.imageUri === 'string' ? item.imageUri : ''}
+                  style={styles.registerPhoto}
+                  placeholderIcon="📷"
+                  placeholderText="No photograph on file"
+                  brokenText="Photograph unavailable (file moved or deleted)"
+                  accessibilityLabel={`Photograph of ${item.assetName}`}
+                />
 
                 <View style={styles.registerItemHeader}>
                   <Text style={styles.registerItemIndex}>#{index + 1}</Text>
-                  <Text style={styles.registerItemName}>{item.assetName}</Text>
+                  <Text style={styles.registerItemName}>{String(item.assetName || 'Unnamed asset')}</Text>
                 </View>
 
                 <ReportField label="Category" value={item.category} />
@@ -284,15 +395,21 @@ export default function ReportScreen({ navigation }) {
           </View>
 
           {actionMessage ? (
-            <View style={styles.feedbackBox} accessibilityRole="text">
-              <Text style={styles.feedbackText}>{actionMessage}</Text>
-            </View>
+            <FeedbackBanner
+              type="success"
+              title="Done"
+              message={actionMessage}
+              onDismiss={() => setActionMessage('')}
+            />
           ) : null}
 
           <View style={styles.previewActions}>
             <AppButton
               title="Share Report"
               onPress={handleShareReport}
+              loading={isSharing}
+              loadingTitle="Opening share options…"
+              disabled={isSharing || isCopying}
               accessibilityLabel="Share generated report using device share options"
             />
             <View style={styles.secondaryActionSpacing}>
@@ -300,6 +417,9 @@ export default function ReportScreen({ navigation }) {
                 title="Copy to Clipboard"
                 variant="secondary"
                 onPress={handleCopyReport}
+                loading={isCopying}
+                loadingTitle="Copying…"
+                disabled={isSharing || isCopying}
                 accessibilityLabel="Copy full report text to clipboard"
               />
             </View>
@@ -307,12 +427,18 @@ export default function ReportScreen({ navigation }) {
               <AppButton
                 title="Export PDF Report"
                 variant="secondary"
-                onPress={() => navigation.navigate('PdfReport')}
+                onPress={openPdfReport}
+                disabled={isSharing || isCopying}
                 accessibilityLabel="Open PDF report export screen"
               />
             </View>
             <Pressable
-              onPress={() => setGeneratedReport(null)}
+              onPress={() => {
+                if (isSharing || isCopying) return;
+                setActionMessage('');
+                setGeneratedReport(null);
+              }}
+              disabled={isSharing || isCopying}
               accessibilityRole="button"
               style={({ pressed }) => [styles.editReportLink, pressed && styles.pressed]}
             >
@@ -343,6 +469,7 @@ export default function ReportScreen({ navigation }) {
           )}
 
           {renderNoSubmissionBanner()}
+          {renderStorageErrorBanner()}
 
           {/* Report type selection */}
           <View style={styles.card}>
@@ -395,39 +522,54 @@ export default function ReportScreen({ navigation }) {
 
             <Text style={styles.inputLabel}>Your full name</Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, ownerNameError && styles.inputError]}
               value={ownerName}
-              onChangeText={setOwnerName}
+              onChangeText={(value) => {
+                setOwnerName(value.slice(0, FIELD_LIMITS.fullName));
+                setFormError('');
+              }}
               placeholder="Full name"
+              maxLength={FIELD_LIMITS.fullName}
               placeholderTextColor={colors.mutedText}
               autoCapitalize="words"
               accessibilityLabel="Your full name"
             />
+            {ownerNameError ? <Text style={styles.inputErrorText}>{ownerNameError}</Text> : null}
 
             {reportType === REPORT_TYPES.INSURANCE ? (
               <>
                 <Text style={styles.inputLabel}>Policy number</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, referenceError && styles.inputError]}
                   value={policyNumber}
-                  onChangeText={setPolicyNumber}
+                  onChangeText={(value) => {
+                    setPolicyNumber(value.slice(0, FIELD_LIMITS.policyNumber));
+                    setFormError('');
+                  }}
                   placeholder="e.g. POL-123456"
+                  maxLength={FIELD_LIMITS.policyNumber}
                   placeholderTextColor={colors.mutedText}
                   autoCapitalize="characters"
                   accessibilityLabel="Insurance policy number"
                 />
+                {referenceError ? <Text style={styles.inputErrorText}>{referenceError}</Text> : null}
               </>
             ) : (
               <>
                 <Text style={styles.inputLabel}>Police station / report reference</Text>
                 <TextInput
-                  style={styles.input}
+                  style={[styles.input, referenceError && styles.inputError]}
                   value={authorityReference}
-                  onChangeText={setAuthorityReference}
+                  onChangeText={(value) => {
+                    setAuthorityReference(value.slice(0, FIELD_LIMITS.policeReference));
+                    setFormError('');
+                  }}
                   placeholder="e.g. Central Police Station"
+                  maxLength={FIELD_LIMITS.policeReference}
                   placeholderTextColor={colors.mutedText}
                   accessibilityLabel="Police station or report reference"
                 />
+                {referenceError ? <Text style={styles.inputErrorText}>{referenceError}</Text> : null}
               </>
             )}
 
@@ -435,40 +577,67 @@ export default function ReportScreen({ navigation }) {
               {reportType === REPORT_TYPES.INSURANCE ? 'Incident / loss date' : 'Date of theft'}
             </Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, incidentDateError && styles.inputError]}
               value={incidentDate}
-              onChangeText={setIncidentDate}
-              placeholder="YYYY-MM-DD (or describe timeframe)"
+              onChangeText={(value) => {
+                setIncidentDate(value.slice(0, 10));
+                setFormError('');
+              }}
+              placeholder="YYYY-MM-DD (optional)"
+              maxLength={10}
+              autoCapitalize="none"
+              autoCorrect={false}
               placeholderTextColor={colors.mutedText}
               accessibilityLabel="Incident date"
             />
+            {incidentDateError ? (
+              <Text style={styles.inputErrorText}>{incidentDateError}</Text>
+            ) : (
+              <Text style={styles.inputHintText}>Optional — use YYYY-MM-DD, not in the future.</Text>
+            )}
 
             <Text style={styles.inputLabel}>Incident location</Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, locationError && styles.inputError]}
               value={incidentLocation}
-              onChangeText={setIncidentLocation}
+              onChangeText={(value) => {
+                setIncidentLocation(value.slice(0, FIELD_LIMITS.incidentLocation));
+                setFormError('');
+              }}
               placeholder="Where the loss or theft occurred"
+              maxLength={FIELD_LIMITS.incidentLocation}
               placeholderTextColor={colors.mutedText}
               accessibilityLabel="Incident location"
             />
+            {locationError ? <Text style={styles.inputErrorText}>{locationError}</Text> : null}
 
             <Text style={styles.inputLabel}>Additional notes</Text>
             <TextInput
-              style={[styles.input, styles.multilineInput]}
+              style={[styles.input, styles.multilineInput, notesError && styles.inputError]}
               value={notes}
-              onChangeText={setNotes}
+              onChangeText={(value) => {
+                setNotes(value.slice(0, FIELD_LIMITS.reportNotes));
+                setFormError('');
+              }}
               placeholder={
                 reportType === REPORT_TYPES.INSURANCE
                   ? 'Brief description of the damage, loss, or claim circumstances...'
                   : 'Circumstances of the theft, identifying marks, or other relevant details...'
               }
               placeholderTextColor={colors.mutedText}
+              maxLength={FIELD_LIMITS.reportNotes}
               multiline
               numberOfLines={3}
               textAlignVertical="top"
               accessibilityLabel="Additional report notes"
             />
+            {notesError ? (
+              <Text style={styles.inputErrorText}>{notesError}</Text>
+            ) : (
+              <Text style={styles.inputHintText}>
+                {notes.length}/{FIELD_LIMITS.reportNotes} characters
+              </Text>
+            )}
           </View>
 
           {/* Asset selection */}
@@ -480,24 +649,33 @@ export default function ReportScreen({ navigation }) {
               </Text>
             </View>
 
-            {assets.length === 0 ? (
-              <View style={styles.emptyWrap}>
-                <Text style={styles.emptyTitle}>
-                  {isLoading ? 'Loading assets...' : 'No assets in your inventory'}
-                </Text>
-                {!isLoading ? (
-                  <>
-                    <Text style={styles.emptyText}>
-                      Add assets to your inventory before generating an insurance or theft report.
-                    </Text>
-                    <AppButton
-                      title="Add Asset"
-                      onPress={() => navigation.navigate('AddAsset')}
-                      style={styles.emptyButton}
-                    />
-                  </>
-                ) : null}
-              </View>
+            {isLoading ? (
+              <EmptyState
+                compact
+                loading
+                loadingLabel="Loading your assets…"
+                title="Loading your inventory"
+                message="Fetching your items so you can choose which ones to include."
+              />
+            ) : loadErrorKind ? (
+              <EmptyState
+                compact
+                icon="⚠️"
+                title="Inventory unavailable"
+                message="We could not read your saved inventory. Tap Retry to load it again before creating a report."
+                actionTitle="Retry"
+                onAction={handleRetryInventory}
+                actionLoading={isRetrying}
+              />
+            ) : assets.length === 0 ? (
+              <EmptyState
+                compact
+                icon="🏡"
+                title="No assets registered yet"
+                message="Add assets to your inventory before generating an insurance or theft report."
+                actionTitle="Add Your First Asset"
+                onAction={openAddAsset}
+              />
             ) : (
               <>
                 <Text style={styles.helperText}>
@@ -569,6 +747,11 @@ export default function ReportScreen({ navigation }) {
                   const estimated = calculateEstimatedValue(asset, {
                     config: depreciationRates,
                   });
+                  const assetNameText = String(asset.assetName || 'Unnamed asset');
+                  const categoryText = String(asset.category || 'Uncategorized');
+                  const brandText = asset.brand ? String(asset.brand) : '';
+                  const serialText = asset.serialNumber ? String(asset.serialNumber) : 'Not recorded';
+                  const thumbUri = String(asset.imageUri || asset.image || '');
 
                   return (
                     <Pressable
@@ -576,7 +759,7 @@ export default function ReportScreen({ navigation }) {
                       onPress={() => toggleAssetSelection(asset.id)}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: isChecked }}
-                      accessibilityLabel={`Include ${asset.assetName} in report`}
+                      accessibilityLabel={`Include ${assetNameText} in report`}
                       style={({ pressed }) => [
                         styles.assetSelectRow,
                         isChecked && styles.assetSelectRowChecked,
@@ -592,34 +775,24 @@ export default function ReportScreen({ navigation }) {
                         {isChecked ? <Text style={styles.checkboxTick}>✓</Text> : null}
                       </View>
 
-                      {asset.imageUri ? (
-                        <Image
-                          source={{ uri: asset.imageUri }}
-                          style={styles.assetThumb}
-                          resizeMode="cover"
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.assetThumb,
-                            styles.thumbPlaceholder,
-                            { backgroundColor: catStyle.backgroundColor },
-                          ]}
-                        >
-                          <Text style={styles.thumbEmoji}>{catStyle.icon}</Text>
-                        </View>
-                      )}
+                      <AssetImage
+                        uri={thumbUri}
+                        style={styles.assetThumb}
+                        compact
+                        placeholderIcon={catStyle.icon}
+                        accessibilityLabel={`Thumbnail for ${assetNameText}`}
+                      />
 
                       <View style={styles.assetSelectInfo}>
                         <Text style={styles.assetSelectName} numberOfLines={1}>
-                          {asset.assetName}
+                          {assetNameText}
                         </Text>
                         <Text style={styles.assetSelectMeta} numberOfLines={1}>
-                          {asset.category}
-                          {asset.brand ? ` • ${asset.brand}` : ''}
+                          {categoryText}
+                          {brandText ? ` • ${brandText}` : ''}
                         </Text>
                         <Text style={styles.assetSelectSerial} numberOfLines={1}>
-                          S/N: {asset.serialNumber || 'Not recorded'}
+                          S/N: {serialText}
                         </Text>
                         <Text style={styles.assetSelectValue}>
                           Est. value: {formatReportCurrency(estimated)}
@@ -637,11 +810,26 @@ export default function ReportScreen({ navigation }) {
               </Text>
             ) : null}
 
+            {formError ? (
+              <FeedbackBanner
+                type="warning"
+                title="Check report details"
+                message={formError}
+                onDismiss={() => setFormError('')}
+                style={styles.formErrorBanner}
+              />
+            ) : null}
+
             <View style={styles.generateButtonWrap}>
               <AppButton
                 title="Generate Report"
                 onPress={handleGenerate}
-                disabled={selectedAssets.length === 0}
+                disabled={
+                  selectedAssets.length === 0 ||
+                  hasDetailErrors ||
+                  isLoading ||
+                  Boolean(loadErrorKind)
+                }
                 accessibilityLabel="Generate asset register report"
               />
             </View>
@@ -653,14 +841,15 @@ export default function ReportScreen({ navigation }) {
 }
 
 function ReportField({ label, value, highlight = false, isLast = false }) {
+  const text = asSafeText(value).trim() || 'Not recorded';
   return (
     <View style={[styles.reportField, isLast && styles.reportFieldLast]}>
-      <Text style={styles.reportFieldLabel}>{label}</Text>
+      <Text style={styles.reportFieldLabel}>{String(label || '')}</Text>
       <Text
         style={[styles.reportFieldValue, highlight && styles.reportFieldValueHighlight]}
         selectable
       >
-        {value || 'Not recorded'}
+        {text}
       </Text>
     </View>
   );
@@ -832,6 +1021,22 @@ const styles = StyleSheet.create({
   },
   multilineInput: {
     minHeight: 88,
+  },
+  inputError: {
+    borderColor: colors.danger,
+  },
+  inputErrorText: {
+    fontSize: fontSizes.xs,
+    color: colors.danger,
+    marginTop: 4,
+  },
+  inputHintText: {
+    fontSize: fontSizes.xs,
+    color: colors.mutedText,
+    marginTop: 4,
+  },
+  formErrorBanner: {
+    marginTop: spacing.md,
   },
   selectHeaderRow: {
     flexDirection: 'row',

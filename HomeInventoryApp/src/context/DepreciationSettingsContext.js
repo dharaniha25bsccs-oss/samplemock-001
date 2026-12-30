@@ -1,7 +1,19 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useAuth } from './AuthContext';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { DEFAULT_DEPRECIATION_CONFIG } from '../utils/depreciation';
+import {
+  STORAGE_ERROR_CODES,
+  enqueueStorageTask,
+  getJsonItem,
+  setJsonItem,
+} from '../utils/storage';
+import { useAuth } from './AuthContext';
 
 const SETTINGS_STORAGE_PREFIX = '@homeinventory/depreciationSettings/';
 export const DEFAULT_COVERAGE_RATE = 0.8;
@@ -11,7 +23,14 @@ export const getDepreciationSettingsStorageKey = (userId) =>
 
 const DepreciationSettingsContext = createContext(null);
 
-const clampFraction = (value, fallback, min = 0, max = 1) => {
+const isBlankOrNonNumeric = (value) =>
+  value === null ||
+  value === undefined ||
+  typeof value === 'boolean' ||
+  (typeof value === 'string' && value.trim() === '');
+
+export const clampFraction = (value, fallback, min = 0, max = 1) => {
+  if (isBlankOrNonNumeric(value)) return fallback;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, numeric));
@@ -25,18 +44,31 @@ const buildDefaultRates = () => {
   return result;
 };
 
-const buildDefaultState = (userId) => ({
+const buildDefaultState = (userId, loadKey) => ({
   userId,
+  loadKey,
   rates: buildDefaultRates(),
   coverageRate: DEFAULT_COVERAGE_RATE,
   isLoading: Boolean(userId),
   hydrated: false,
+  dirty: false,
   error: null,
 });
 
+const GUEST_STATE = {
+  userId: null,
+  loadKey: 'guest',
+  rates: buildDefaultRates(),
+  coverageRate: DEFAULT_COVERAGE_RATE,
+  isLoading: false,
+  hydrated: false,
+  dirty: false,
+  error: null,
+};
+
 const sanitizeRates = (rawRates) => {
   const defaults = buildDefaultRates();
-  if (!rawRates || typeof rawRates !== 'object') return defaults;
+  if (!rawRates || typeof rawRates !== 'object' || Array.isArray(rawRates)) return defaults;
 
   Object.keys(defaults).forEach((category) => {
     const incoming = rawRates[category];
@@ -58,59 +90,84 @@ const sanitizeRates = (rawRates) => {
 export function DepreciationSettingsProvider({ children }) {
   const { user } = useAuth();
   const userId = user?.id ? String(user.id) : null;
+  const [reloadToken, setReloadToken] = useState(0);
+  const loadKey = userId ? `${userId}::${reloadToken}` : 'guest';
 
-  // Track which user the state belongs to so switching accounts immediately shows
-  // that user's defaults without leaking the previous user's assumptions.
-  const [settingsState, setSettingsState] = useState(() => buildDefaultState(userId));
+  const [settingsState, setSettingsState] = useState(() =>
+    userId ? buildDefaultState(userId, loadKey) : GUEST_STATE,
+  );
 
-  const isCurrentUserState = settingsState.userId === userId;
-  const activeState = isCurrentUserState ? settingsState : buildDefaultState(userId);
-  const { rates, coverageRate, isLoading, hydrated, error } = activeState;
+  // Derive the visible state for this user + load attempt synchronously during render.
+  // Switching accounts or tapping Retry never displays the previous load's data,
+  // and never runs a persistence write for an un-hydrated state.
+  const isCurrentLoad = Boolean(userId) && settingsState.loadKey === loadKey;
+  const activeState = !userId
+    ? GUEST_STATE
+    : isCurrentLoad
+      ? settingsState
+      : buildDefaultState(userId, loadKey);
+  const { rates, coverageRate, isLoading, hydrated, dirty, error } = activeState;
 
-  // Load saved assumptions asynchronously whenever the logged-in user changes.
+  // Load saved assumptions asynchronously for the active user / reload request.
   useEffect(() => {
+    if (!userId) return undefined;
+
     let cancelled = false;
-
-    if (!userId) {
-      return () => {
-        cancelled = true;
-      };
-    }
-
     const storageKey = getDepreciationSettingsStorageKey(userId);
 
     const loadSettings = async () => {
       try {
-        const raw = await AsyncStorage.getItem(storageKey);
+        const result = await enqueueStorageTask(storageKey, () => getJsonItem(storageKey));
         if (cancelled) return;
+
+        if (result.status === 'corrupt') {
+          const err = new Error('Settings JSON is corrupt.');
+          err.code = STORAGE_ERROR_CODES.CORRUPT;
+          throw err;
+        }
 
         let nextRates = buildDefaultRates();
         let nextCoverageRate = DEFAULT_COVERAGE_RATE;
 
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          nextRates = sanitizeRates(parsed?.rates);
-          nextCoverageRate = clampFraction(parsed?.coverageRate, DEFAULT_COVERAGE_RATE, 0.01, 1);
+        if (result.status === 'ok') {
+          const parsed = result.value;
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            const err = new Error('Settings value is not an object.');
+            err.code = STORAGE_ERROR_CODES.CORRUPT;
+            throw err;
+          }
+          nextRates = sanitizeRates(parsed.rates);
+          nextCoverageRate = clampFraction(
+            parsed.coverageRate,
+            DEFAULT_COVERAGE_RATE,
+            0.01,
+            1,
+          );
         }
 
         if (!cancelled) {
           setSettingsState({
             userId,
+            loadKey,
             rates: nextRates,
             coverageRate: nextCoverageRate,
             isLoading: false,
             hydrated: true,
+            dirty: false,
             error: null,
           });
         }
       } catch (loadError) {
-        console.error('Failed to load depreciation assumptions:', loadError);
+        console.error('Failed to load depreciation assumptions:', loadError?.code || loadError);
         if (!cancelled) {
+          // hydrated: false prevents auto-saving defaults over unreadable saved settings.
           setSettingsState({
-            ...buildDefaultState(userId),
+            ...buildDefaultState(userId, loadKey),
             isLoading: false,
-            hydrated: true,
-            error: 'Could not load saved depreciation settings. Defaults are shown for now.',
+            hydrated: false,
+            dirty: false,
+            error:
+              'Could not load saved depreciation settings. Your saved values have not been overwritten. Tap Retry to reload them, or Reset to Defaults to replace them with defaults.',
           });
         }
       }
@@ -121,46 +178,65 @@ export function DepreciationSettingsProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, loadKey]);
 
-  // Persist assumptions automatically once loaded for the current user.
+  // Persist assumptions automatically only after user edits (dirty === true) on a hydrated state.
   useEffect(() => {
-    if (!userId || !isCurrentUserState || !hydrated || isLoading) return undefined;
+    if (!userId || !isCurrentLoad || !hydrated || isLoading || !dirty) return undefined;
 
     let cancelled = false;
     const storageKey = getDepreciationSettingsStorageKey(userId);
+    const snapshotRates = rates;
+    const snapshotCoverage = coverageRate;
 
-    const saveSettings = async () => {
-      try {
-        await AsyncStorage.setItem(storageKey, JSON.stringify({ rates, coverageRate }));
-      } catch (saveError) {
-        console.error('Failed to save depreciation assumptions:', saveError);
+    enqueueStorageTask(storageKey, () =>
+      setJsonItem(storageKey, { rates: snapshotRates, coverageRate: snapshotCoverage }),
+    )
+      .then(() => {
+        if (cancelled) return;
+        setSettingsState((prev) => {
+          if (prev.loadKey !== loadKey) return prev;
+          const unchanged =
+            prev.rates === snapshotRates && prev.coverageRate === snapshotCoverage;
+          return {
+            ...prev,
+            dirty: unchanged ? false : prev.dirty,
+            error: unchanged ? null : prev.error,
+          };
+        });
+      })
+      .catch((saveError) => {
+        console.error('Failed to save depreciation assumptions:', saveError?.code || saveError);
         if (!cancelled) {
           setSettingsState((prev) =>
-            prev.userId === userId
+            prev.loadKey === loadKey
               ? {
                   ...prev,
-                  error: 'Could not save depreciation assumptions to storage. Please try again.',
+                  dirty: false,
+                  saveFailed: true,
+                  error:
+                    'Could not save depreciation assumptions to storage (device storage may be full). Tap Retry to save again.',
                 }
               : prev,
           );
         }
-      }
-    };
-
-    saveSettings();
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [userId, isCurrentUserState, hydrated, isLoading, rates, coverageRate]);
+  }, [userId, loadKey, isCurrentLoad, hydrated, isLoading, dirty, rates, coverageRate]);
 
   const updateSettings = useCallback(
     (updater) => {
       setSettingsState((prev) => {
-        const base =
-          prev.userId === userId && userId ? prev : { ...buildDefaultState(userId), isLoading: false, hydrated: true };
-        return { ...base, ...updater(base) };
+        // Never allow updates while loading or before hydration — prevents account-switch races.
+        if (!userId || prev.userId !== userId || prev.isLoading || !prev.hydrated) {
+          return prev;
+        }
+        const changes = updater(prev);
+        if (!changes || Object.keys(changes).length === 0) return prev;
+        return { ...prev, ...changes, dirty: true };
       });
     },
     [userId],
@@ -179,6 +255,7 @@ export function DepreciationSettingsProvider({ children }) {
             },
           },
           error: null,
+          saveFailed: false,
         };
       });
     },
@@ -198,6 +275,7 @@ export function DepreciationSettingsProvider({ children }) {
             },
           },
           error: null,
+          saveFailed: false,
         };
       });
     },
@@ -209,29 +287,76 @@ export function DepreciationSettingsProvider({ children }) {
       updateSettings((state) => ({
         coverageRate: clampFraction(value, state.coverageRate, 0.01, 1),
         error: null,
+        saveFailed: false,
       }));
     },
     [updateSettings],
   );
 
+  // Explicit user action: replaces current settings with defaults and persists them.
+  // Works even after a load error (that is the user's explicit "Reset to Defaults" choice).
   const resetSettings = useCallback(() => {
-    updateSettings(() => ({
-      rates: buildDefaultRates(),
-      coverageRate: DEFAULT_COVERAGE_RATE,
-      error: null,
-    }));
-  }, [updateSettings]);
+    setSettingsState((prev) => {
+      if (!userId || prev.userId !== userId || prev.isLoading) return prev;
+      return {
+        ...prev,
+        loadKey,
+        rates: buildDefaultRates(),
+        coverageRate: DEFAULT_COVERAGE_RATE,
+        isLoading: false,
+        hydrated: true,
+        dirty: true,
+        error: null,
+        saveFailed: false,
+      };
+    });
+  }, [userId, loadKey]);
 
-  const value = {
-    depreciationRates: rates,
-    coverageRate,
-    isLoading,
-    error,
-    setAnnualRate,
-    setMaxDepreciation,
-    setCoverageRate,
-    resetSettings,
-  };
+  const reloadSettings = useCallback(() => {
+    setReloadToken((token) => token + 1);
+  }, []);
+
+  const retrySaveSettings = useCallback(() => {
+    setSettingsState((prev) =>
+      prev.userId === userId && prev.loadKey === loadKey && prev.hydrated
+        ? { ...prev, dirty: true, error: null, saveFailed: false }
+        : prev,
+    );
+  }, [userId, loadKey]);
+
+  const saveFailed = Boolean(isCurrentLoad && settingsState.saveFailed);
+
+  const value = useMemo(
+    () => ({
+      depreciationRates: rates,
+      coverageRate,
+      isLoading,
+      hydrated: isCurrentLoad ? hydrated : false,
+      error,
+      saveFailed,
+      setAnnualRate,
+      setMaxDepreciation,
+      setCoverageRate,
+      resetSettings,
+      reloadSettings,
+      retrySaveSettings,
+    }),
+    [
+      rates,
+      coverageRate,
+      isLoading,
+      isCurrentLoad,
+      hydrated,
+      error,
+      saveFailed,
+      setAnnualRate,
+      setMaxDepreciation,
+      setCoverageRate,
+      resetSettings,
+      reloadSettings,
+      retrySaveSettings,
+    ],
+  );
 
   return (
     <DepreciationSettingsContext.Provider value={value}>

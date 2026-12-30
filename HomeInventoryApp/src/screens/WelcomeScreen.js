@@ -8,12 +8,24 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import FeedbackBanner from '../components/FeedbackBanner';
+import { useAuth } from '../context/AuthContext';
 
 export default function WelcomeScreen({ navigation }) {
+  const { sessionNotice, clearSessionNotice } = useAuth();
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
       <View style={styles.container}>
+        {sessionNotice ? (
+          <FeedbackBanner
+            type="warning"
+            title="Signed out"
+            message={sessionNotice}
+            onDismiss={clearSessionNotice}
+          />
+        ) : null}
         <View style={styles.brandBlock}>
           <View style={styles.illustrationWrap}>
             <View style={styles.illustrationCircle}>

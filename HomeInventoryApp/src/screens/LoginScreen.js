@@ -13,8 +13,14 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
-import { validateLoginForm } from '../utils/validation';
+import FeedbackBanner from '../components/FeedbackBanner';
+import {
+  validateLoginForm,
+  FIELD_LIMITS,
+  MAX_PASSWORD_LENGTH,
+} from '../utils/validation';
 import { useAuth } from '../context/AuthContext';
+import { useMountedRef } from '../utils/useAsyncGuards';
 
 export default function LoginScreen({ navigation }) {
   const { login } = useAuth();
@@ -26,6 +32,8 @@ export default function LoginScreen({ navigation }) {
   const [successMessage, setSuccessMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const passwordRef = useRef(null);
+  const submitLockRef = useRef(false);
+  const mountedRef = useMountedRef();
 
   const { errors, isValid } = validateLoginForm({ email, password });
 
@@ -34,10 +42,13 @@ export default function LoginScreen({ navigation }) {
   };
 
   const handleLogin = async () => {
-    if (!isValid || isSubmitting) {
+    // Synchronous ref lock blocks double taps and onSubmitEditing + button press races.
+    if (submitLockRef.current) return;
+    if (!isValid) {
       setTouched({ email: true, password: true });
       return;
     }
+    submitLockRef.current = true;
     Keyboard.dismiss();
     setAuthError(null);
     setSuccessMessage('');
@@ -45,17 +56,27 @@ export default function LoginScreen({ navigation }) {
 
     try {
       const result = await login({ email, password });
-      if (result.success) {
-        console.log('Logged in user:', result.user);
-        setSuccessMessage(`Welcome back, ${result.user.fullName}! You are logged in.`);
+      if (!mountedRef.current) return;
+      if (result?.success) {
+        // Never log user objects or credentials to the console.
+        setSuccessMessage(`Welcome back, ${result.user?.fullName || 'there'}!`);
+        if (result.warning) {
+          setAuthError({ field: null, message: result.warning, isWarning: true });
+        }
       } else {
-        setAuthError({ field: result.field, message: result.error });
+        setAuthError({
+          field: result?.field || null,
+          message: result?.error || 'Could not log in. Please check your details and try again.',
+        });
       }
     } catch (error) {
       console.error('Unexpected login error:', error);
-      setAuthError({ field: null, message: 'Something went wrong. Please try again.' });
+      if (mountedRef.current) {
+        setAuthError({ field: null, message: 'Something went wrong. Please try again.' });
+      }
     } finally {
-      setIsSubmitting(false);
+      submitLockRef.current = false;
+      if (mountedRef.current) setIsSubmitting(false);
     }
   };
 
@@ -89,6 +110,7 @@ export default function LoginScreen({ navigation }) {
           <Pressable
             style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
             onPress={() => navigation.goBack()}
+            disabled={isSubmitting}
             accessibilityRole="button"
             accessibilityLabel="Go back"
           >
@@ -106,13 +128,14 @@ export default function LoginScreen({ navigation }) {
               label="Email"
               value={email}
               onChangeText={(text) => {
-                setEmail(text);
+                setEmail(text.slice(0, FIELD_LIMITS.email));
                 setAuthError(null);
                 setSuccessMessage('');
               }}
               onBlur={() => markTouched('email')}
               error={emailError}
               placeholder="you@example.com"
+              maxLength={FIELD_LIMITS.email}
               keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
@@ -128,13 +151,14 @@ export default function LoginScreen({ navigation }) {
               label="Password"
               value={password}
               onChangeText={(text) => {
-                setPassword(text);
+                setPassword(text.slice(0, MAX_PASSWORD_LENGTH));
                 setAuthError(null);
                 setSuccessMessage('');
               }}
               onBlur={() => markTouched('password')}
               error={passwordError}
               placeholder="Enter your password"
+              maxLength={MAX_PASSWORD_LENGTH}
               secureTextEntry={!showPassword}
               autoCapitalize="none"
               autoCorrect={false}
@@ -147,27 +171,34 @@ export default function LoginScreen({ navigation }) {
             />
 
             {authError && !authError.field ? (
-              <Text style={styles.generalError} accessibilityRole="alert">
-                {authError.message}
-              </Text>
+              <FeedbackBanner
+                type={authError.isWarning ? 'warning' : 'error'}
+                message={authError.message}
+                onDismiss={() => setAuthError(null)}
+              />
             ) : null}
 
             {successMessage ? (
-              <Text style={styles.successMessage} accessibilityRole="text">
-                {successMessage}
-              </Text>
+              <FeedbackBanner type="success" message={successMessage} />
             ) : null}
 
             <AppButton
               title="Login"
               onPress={handleLogin}
+              loading={isSubmitting}
+              loadingTitle="Logging in…"
               disabled={!isValid || isSubmitting}
             />
+
+            <Text style={styles.localStorageNote}>
+              Accounts and inventory are stored only on this device. Use a password you do not use elsewhere.
+            </Text>
 
             <View style={styles.registerRow}>
               <Text style={styles.registerPrompt}>Don&apos;t have an account? </Text>
               <Pressable
                 onPress={() => navigation.navigate('Register')}
+                disabled={isSubmitting}
                 accessibilityRole="link"
                 accessibilityLabel="Go to Register"
                 style={({ pressed }) => pressed && styles.pressed}
@@ -244,18 +275,11 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     paddingHorizontal: spacing.sm,
   },
-  generalError: {
-    marginBottom: spacing.md,
-    fontSize: fontSizes.sm,
-    fontWeight: fontWeights.medium,
-    color: colors.danger,
-    textAlign: 'center',
-  },
-  successMessage: {
-    marginBottom: spacing.md,
-    fontSize: fontSizes.sm,
-    fontWeight: fontWeights.medium,
-    color: colors.success,
+  localStorageNote: {
+    marginTop: spacing.md,
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
     textAlign: 'center',
   },
   pressed: {

@@ -1,34 +1,32 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
   View,
   Text,
   Pressable,
+  ActivityIndicator,
   StyleSheet,
   StatusBar,
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
 import DepreciationAssumptionsCard from '../components/DepreciationAssumptionsCard';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import { StackedCategoryBar, ProgressIndicator } from '../components/CategoryCharts';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 import { calculateDepreciationBreakdown, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
 import { calculateCategorySummaries } from '../utils/categorySummary';
+import { formatCurrencyTotal as formatCurrency } from '../utils/formatting';
+import { useSingleFlight } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 
 const toAmount = (value) => {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : 0;
-};
-
-const formatCurrency = (amount) => {
-  const safeAmount = Number.isFinite(amount) ? amount : 0;
-  const fixed = safeAmount.toFixed(2);
-  const [whole, decimals] = fixed.split('.');
-  const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `$${withCommas}.${decimals}`;
 };
 
 const formatPercent = (fraction) => `${Math.round(fraction * 100)}%`;
@@ -43,8 +41,26 @@ const getTodayLabel = () =>
 
 export default function DashboardScreen({ navigation }) {
   const { user } = useAuth();
-  const { assets } = useAsset();
+  const { assets, isLoading, error, loadErrorKind, refreshAssets, clearError } = useAsset();
   const { depreciationRates, coverageRate } = useDepreciationSettings();
+  const { runExclusive, mountedRef } = useSingleFlight();
+  const [isRetrying, setIsRetrying] = useState(false);
+  const navTapRef = useRef(0);
+
+  const navigateOnce = (routeName, params) =>
+    navigateWithCooldown(navTapRef, navigation, routeName, params, 700);
+
+  const handleRetryInventory = () =>
+    runExclusive('retry-inventory', async () => {
+      setIsRetrying(true);
+      try {
+        await refreshAssets();
+      } finally {
+        if (mountedRef.current) setIsRetrying(false);
+      }
+    });
+
+  const displayAmount = (amount) => (isLoading ? '—' : formatCurrency(amount));
 
   const totalAssets = assets.length;
   const totalPurchaseValue = assets.reduce(
@@ -87,29 +103,60 @@ export default function DashboardScreen({ navigation }) {
           <Text style={styles.dateText}>{getTodayLabel()}</Text>
         </View>
 
+        {error ? (
+          <FeedbackBanner
+            type="error"
+            title={loadErrorKind ? 'Could not load your inventory' : 'Inventory sync issue'}
+            message={error}
+            actionLabel="Retry"
+            onAction={handleRetryInventory}
+            actionLoading={isRetrying}
+            onDismiss={loadErrorKind ? undefined : clearError}
+          />
+        ) : null}
+
+        {isLoading ? (
+          <View style={styles.loadingBanner} accessibilityLiveRegion="polite">
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text style={styles.loadingBannerText}>Loading your inventory…</Text>
+          </View>
+        ) : null}
+
+        {!isLoading && !loadErrorKind && totalAssets === 0 ? (
+          <EmptyState
+            icon="🏡"
+            title="No assets registered yet"
+            message="Start your home inventory by adding furniture, electronics, jewellery, or appliances. Add photos and purchase details to estimate their value and insurance coverage."
+            actionTitle="Add Your First Asset"
+            onAction={() => navigateOnce('AddAsset')}
+            secondaryActionTitle="View My Assets"
+            onSecondaryAction={() => navigateOnce('MyAssets')}
+          />
+        ) : null}
+
         <View style={styles.statsGrid}>
           <View style={styles.statCard}>
             <Text style={styles.statLabel}>Total Registered Assets</Text>
-            <Text style={styles.statValue}>{totalAssets}</Text>
-            <Text style={styles.statHint}>Items in your inventory</Text>
+            <Text style={styles.statValue}>{isLoading ? '—' : totalAssets}</Text>
+            <Text style={styles.statHint}>{isLoading ? 'Loading…' : 'Items in your inventory'}</Text>
           </View>
 
           <View style={styles.statCard}>
             <Text style={styles.statLabel}>Original Purchase Value</Text>
-            <Text style={styles.statValue}>{formatCurrency(totalPurchaseValue)}</Text>
+            <Text style={styles.statValue}>{displayAmount(totalPurchaseValue)}</Text>
             <Text style={styles.statHint}>Total purchase value of assets</Text>
           </View>
 
           <View style={styles.statCard}>
             <Text style={styles.statLabel}>Total Replacement Value</Text>
-            <Text style={styles.statValue}>{formatCurrency(totalReplacementValue)}</Text>
+            <Text style={styles.statValue}>{displayAmount(totalReplacementValue)}</Text>
             <Text style={styles.statHint}>Combined estimated values</Text>
           </View>
 
           <View style={[styles.statCard, styles.coverageCard]}>
             <Text style={[styles.statLabel, styles.coverageLabel]}>Suggested Coverage</Text>
             <Text style={[styles.statValue, styles.coverageValue]}>
-              {formatCurrency(suggestedInsuranceCoverage)}
+              {displayAmount(suggestedInsuranceCoverage)}
             </Text>
             <Text style={styles.coverageHint}>{coveragePercentLabel} of replacement value</Text>
           </View>
@@ -120,24 +167,24 @@ export default function DashboardScreen({ navigation }) {
 
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Original purchase value (all assets)</Text>
-            <Text style={styles.summaryValue}>{formatCurrency(totalPurchaseValue)}</Text>
+            <Text style={styles.summaryValue}>{displayAmount(totalPurchaseValue)}</Text>
           </View>
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Estimated current value (all assets)</Text>
             <Text style={styles.summaryValue}>
-              {formatCurrency(totalEstimatedCurrentValue)}
+              {displayAmount(totalEstimatedCurrentValue)}
             </Text>
           </View>
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Total replacement value</Text>
-            <Text style={styles.summaryValue}>{formatCurrency(totalReplacementValue)}</Text>
+            <Text style={styles.summaryValue}>{displayAmount(totalReplacementValue)}</Text>
           </View>
           <View style={[styles.summaryRow, styles.summaryTotalRow]}>
             <Text style={styles.summaryTotalLabel}>
               Suggested insurance coverage ({coveragePercentLabel})
             </Text>
             <Text style={styles.summaryTotalValue}>
-              {formatCurrency(suggestedInsuranceCoverage)}
+              {displayAmount(suggestedInsuranceCoverage)}
             </Text>
           </View>
         </View>
@@ -146,7 +193,7 @@ export default function DashboardScreen({ navigation }) {
           <View style={styles.cardTitleRow}>
             <Text style={styles.sectionTitleCompact}>Category Summary</Text>
             <Pressable
-              onPress={() => navigation.navigate('Reports')}
+              onPress={() => navigateOnce('Reports')}
               accessibilityRole="button"
               accessibilityLabel="Open category summary report"
               style={({ pressed }) => [pressed && styles.pressed]}
@@ -163,7 +210,7 @@ export default function DashboardScreen({ navigation }) {
               .map((entry) => (
                 <Pressable
                   key={entry.category}
-                  onPress={() => navigation.navigate('MyAssets', { category: entry.category })}
+                  onPress={() => navigateOnce('MyAssets', { category: entry.category })}
                   accessibilityRole="button"
                   accessibilityLabel={`View ${entry.category} assets, ${entry.count} items`}
                   style={({ pressed }) => [
@@ -234,13 +281,13 @@ export default function DashboardScreen({ navigation }) {
             <View style={styles.buttonHalf}>
               <AppButton
                 title="My Assets"
-                onPress={() => navigation.navigate('MyAssets')}
+                onPress={() => navigateOnce('MyAssets')}
               />
             </View>
             <View style={styles.buttonHalf}>
               <AppButton
                 title="Add Asset"
-                onPress={() => navigation.navigate('AddAsset')}
+                onPress={() => navigateOnce('AddAsset')}
               />
             </View>
           </View>
@@ -250,14 +297,14 @@ export default function DashboardScreen({ navigation }) {
               <AppButton
                 title="Reports"
                 variant="secondary"
-                onPress={() => navigation.navigate('Reports')}
+                onPress={() => navigateOnce('Reports')}
               />
             </View>
             <View style={styles.buttonHalf}>
               <AppButton
                 title="Profile"
                 variant="secondary"
-                onPress={() => navigation.navigate('Profile')}
+                onPress={() => navigateOnce('Profile')}
               />
             </View>
           </View>
@@ -265,7 +312,7 @@ export default function DashboardScreen({ navigation }) {
           <AppButton
             title="Export PDF Report"
             variant="secondary"
-            onPress={() => navigation.navigate('PdfReport')}
+            onPress={() => navigateOnce('PdfReport')}
             accessibilityLabel="Generate, preview, save, and share PDF report"
           />
         </View>
@@ -304,6 +351,22 @@ const styles = StyleSheet.create({
   dateText: {
     fontSize: fontSizes.sm,
     color: colors.mutedText,
+  },
+  loadingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primaryLight,
+    borderRadius: borderRadius.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.md,
+  },
+  loadingBannerText: {
+    marginLeft: spacing.sm,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.primary,
   },
   statsGrid: {
     flexDirection: 'row',

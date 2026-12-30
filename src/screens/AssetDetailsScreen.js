@@ -1,10 +1,9 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
   View,
   Text,
-  Image,
   Pressable,
   Alert,
   StyleSheet,
@@ -12,10 +11,16 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import AssetImage from '../components/AssetImage';
 import DepreciationAssumptionsCard from '../components/DepreciationAssumptionsCard';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 import { calculateDepreciationBreakdown, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
+import { formatCurrency } from '../utils/formatting';
+import { useMountedRef } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 
 const CATEGORY_COLORS = {
   Furniture: { backgroundColor: '#F3EBDD', textColor: '#8A5A2B' },
@@ -25,16 +30,6 @@ const CATEGORY_COLORS = {
 };
 
 const DEFAULT_CATEGORY_COLOR = { backgroundColor: '#EEF2F1', textColor: colors.mutedText };
-
-const formatCurrency = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  const amount = Number(value);
-  if (!Number.isFinite(amount)) return '—';
-  const fixed = amount.toFixed(2);
-  const [whole, decimals] = fixed.split('.');
-  const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `$${withCommas}.${decimals}`;
-};
 
 const formatDate = (value) => {
   if (!value) return '—';
@@ -66,12 +61,43 @@ function DetailRow({ label, value, isLast = false }) {
 }
 
 export default function AssetDetailsScreen({ navigation, route }) {
-  const { getAssetById, isLoading, deleteAsset } = useAsset();
+  const {
+    getAssetById,
+    isLoading,
+    deleteAsset,
+    error,
+    loadErrorKind,
+    clearError,
+    refreshAssets,
+  } = useAsset();
   const { depreciationRates } = useDepreciationSettings();
   const assetId = route?.params?.assetId || route?.params?.asset?.id;
   const asset = assetId ? getAssetById(assetId) : null;
 
+  const routeParams = route?.params;
+  const routeSuccessMessage =
+    typeof routeParams?.successMessage === 'string' ? routeParams.successMessage : '';
+  const [dismissedParams, setDismissedParams] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  const deleteLockRef = useRef(false);
+  const navLockRef = useRef(0);
+  const mountedRef = useMountedRef();
+
+  const successMessage =
+    routeSuccessMessage && routeParams !== dismissedParams ? routeSuccessMessage : '';
+
+  const dismissSuccessMessage = () => {
+    setDismissedParams(routeParams);
+    navigation.setParams?.({ successMessage: undefined });
+  };
+
+  const navigateOnce = (routeName, params) =>
+    navigateWithCooldown(navLockRef, navigation, routeName, params, 700);
+
   const handleBack = () => {
+    if (isDeleting) return;
     if (navigation.canGoBack()) {
       navigation.goBack();
     } else {
@@ -79,23 +105,56 @@ export default function AssetDetailsScreen({ navigation, route }) {
     }
   };
 
+  const goToMyAssets = (message) => {
+    if (typeof navigation.popTo === 'function') {
+      navigation.popTo('MyAssets', message ? { successMessage: message } : undefined);
+    } else if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('MyAssets', message ? { successMessage: message } : undefined);
+    }
+  };
+
   const handleEdit = () => {
-    navigation.navigate('AddAsset', { assetId: asset.id });
+    if (!asset || isDeleting) return;
+    navigateOnce('AddAsset', { assetId: asset.id });
+  };
+
+  const handleRetryLoad = async () => {
+    if (isRetrying) return;
+    setIsRetrying(true);
+    try {
+      await refreshAssets();
+    } finally {
+      if (mountedRef.current) setIsRetrying(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
-    const result = await deleteAsset(asset.id);
-    if (result?.success) {
-      handleBack();
-    } else {
-      Alert.alert('Could not delete asset', result?.error || 'Please try again.');
+    if (!asset || deleteLockRef.current) return;
+    deleteLockRef.current = true;
+    setIsDeleting(true);
+
+    try {
+      const result = await deleteAsset(asset.id);
+      if (!mountedRef.current) return;
+      if (result?.success) {
+        goToMyAssets('Asset deleted from your inventory.');
+      }
+      // On failure `error` from useAsset() (or local banner) shows the reason inline.
+    } catch (deleteError) {
+      console.error('Unexpected delete error:', deleteError);
+    } finally {
+      deleteLockRef.current = false;
+      if (mountedRef.current) setIsDeleting(false);
     }
   };
 
   const handleDelete = () => {
+    if (!asset || isDeleting || deleteLockRef.current) return;
     Alert.alert(
       'Delete Asset',
-      `Are you sure you want to delete "${asset.assetName}"? This action cannot be undone.`,
+      `Are you sure you want to delete "${String(asset.assetName || 'this asset')}"? This action cannot be undone.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -112,6 +171,7 @@ export default function AssetDetailsScreen({ navigation, route }) {
       <Pressable
         style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
         onPress={handleBack}
+        disabled={isDeleting}
         accessibilityRole="button"
         accessibilityLabel="Go back"
       >
@@ -121,28 +181,49 @@ export default function AssetDetailsScreen({ navigation, route }) {
   );
 
   if (isLoading || !asset) {
+    const showUnavailable = !isLoading && Boolean(loadErrorKind);
     return (
       <SafeAreaView style={styles.safeArea}>
         <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
         <View style={styles.container}>
           {renderHeader()}
-          <View style={styles.stateCard}>
-            <Text style={styles.stateTitle}>
-              {isLoading ? 'Loading asset...' : 'Asset not found'}
-            </Text>
-            <Text style={styles.stateText}>
-              {isLoading
-                ? 'Please wait while we load the asset details.'
-                : 'This asset may have been removed from your inventory.'}
-            </Text>
-            {!isLoading ? (
-              <AppButton
-                title="Go to My Assets"
-                onPress={() => navigation.navigate('MyAssets')}
-                style={styles.stateButton}
-              />
-            ) : null}
-          </View>
+          {error && !showUnavailable ? (
+            <FeedbackBanner
+              type="error"
+              message={error}
+              onDismiss={() => clearError()}
+            />
+          ) : null}
+          {showUnavailable ? (
+            <EmptyState
+              icon="⚠️"
+              title="Inventory unavailable"
+              message={
+                error ||
+                'We could not load your inventory from storage, so this asset could not be found. Tap Retry to try again.'
+              }
+              actionTitle="Retry"
+              onAction={handleRetryLoad}
+              actionLoading={isRetrying}
+              secondaryActionTitle="Go to My Assets"
+              onSecondaryAction={() => navigateOnce('MyAssets')}
+              secondaryActionLoading={isRetrying}
+            />
+          ) : (
+            <EmptyState
+              icon="📦"
+              loading={isLoading}
+              loadingLabel="Loading asset details…"
+              title={isLoading ? 'Loading asset…' : 'Asset not found'}
+              message={
+                isLoading
+                  ? 'Please wait while we load the asset details.'
+                  : 'This asset may have been deleted or is no longer in your inventory.'
+              }
+              actionTitle={isLoading ? undefined : 'Go to My Assets'}
+              onAction={isLoading ? undefined : () => goToMyAssets()}
+            />
+          )}
         </View>
       </SafeAreaView>
     );
@@ -151,7 +232,10 @@ export default function AssetDetailsScreen({ navigation, route }) {
   const category = asset.category || 'Uncategorized';
   const categoryColor = CATEGORY_COLORS[category] || DEFAULT_CATEGORY_COLOR;
   const valuation = calculateDepreciationBreakdown(asset, { config: depreciationRates });
+  const ageInYears = Number.isFinite(Number(valuation.ageInYears)) ? Number(valuation.ageInYears) : 0;
   const formatPercentValue = (fraction) => `${Math.round(fraction * 1000) / 10}%`;
+  const descriptionText = String(asset.description ?? '').trim();
+  const assetNameText = String(asset.assetName || 'Unnamed asset');
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -162,39 +246,54 @@ export default function AssetDetailsScreen({ navigation, route }) {
       >
         {renderHeader()}
 
+        {successMessage ? (
+          <FeedbackBanner
+            type="success"
+            title="Saved"
+            message={successMessage}
+            onDismiss={dismissSuccessMessage}
+          />
+        ) : null}
+
+        {error ? (
+          <FeedbackBanner
+            type="error"
+            title={loadErrorKind ? 'Storage error' : 'Could not update asset'}
+            message={error}
+            actionLabel={loadErrorKind ? 'Retry' : undefined}
+            onAction={loadErrorKind ? handleRetryLoad : undefined}
+            actionLoading={isRetrying}
+            onDismiss={loadErrorKind ? undefined : () => clearError()}
+          />
+        ) : null}
+
         <View style={styles.photoCard}>
-          {asset.imageUri ? (
-            <Image
-              source={{ uri: asset.imageUri }}
-              style={styles.photo}
-              resizeMode="cover"
-              accessibilityLabel={`${asset.assetName} photo`}
-            />
-          ) : (
-            <View style={[styles.photo, styles.photoPlaceholder]}>
-              <Text style={styles.placeholderIcon}>🏠</Text>
-              <Text style={styles.placeholderText}>No photo added</Text>
-            </View>
-          )}
+          <AssetImage
+            uri={asset.imageUri || asset.image || ''}
+            style={styles.photo}
+            placeholderText="No photo added"
+            accessibilityLabel={`${assetNameText} photo`}
+          />
 
           <View
             style={[styles.categoryBadge, { backgroundColor: categoryColor.backgroundColor }]}
+            pointerEvents="none"
           >
             <Text style={[styles.categoryBadgeText, { color: categoryColor.textColor }]}>
-              {category}
+              {String(category)}
             </Text>
           </View>
         </View>
 
         <View style={styles.titleBlock}>
-          <Text style={styles.title}>{displayValue(asset.assetName)}</Text>
+          <Text style={styles.title}>{assetNameText}</Text>
           <View style={styles.metaRow}>
             {asset.condition ? (
               <View style={styles.conditionPill}>
-                <Text style={styles.conditionPillText}>{asset.condition}</Text>
+                <Text style={styles.conditionPillText}>{String(asset.condition)}</Text>
               </View>
             ) : null}
-            {asset.brand ? <Text style={styles.metaText}>{asset.brand}</Text> : null}
+            {asset.brand ? <Text style={styles.metaText}>{String(asset.brand)}</Text> : null}
           </View>
         </View>
 
@@ -223,7 +322,7 @@ export default function AssetDetailsScreen({ navigation, route }) {
             label="Estimated replacement value"
             value={formatCurrency(valuation.estimatedCurrentReplacementValue)}
           />
-          <DetailRow label="Asset age" value={`${valuation.ageInYears.toFixed(1)} years`} />
+          <DetailRow label="Asset age" value={`${ageInYears.toFixed(1)} years`} />
           <DetailRow
             label="Annual depreciation rate"
             value={formatPercentValue(valuation.annualDepreciationRate)}
@@ -246,7 +345,7 @@ export default function AssetDetailsScreen({ navigation, route }) {
             <Text style={styles.formulaSubstitution}>
               {formatCurrency(valuation.originalPurchasePrice)} × (1 − min(
               {formatPercentValue(valuation.annualDepreciationRate)} ×{' '}
-              {valuation.ageInYears.toFixed(1)} yrs,{' '}
+              {ageInYears.toFixed(1)} yrs,{' '}
               {formatPercentValue(valuation.maxDepreciationLimit)})) ={' '}
               {formatCurrency(valuation.estimatedValue)}
             </Text>
@@ -261,9 +360,7 @@ export default function AssetDetailsScreen({ navigation, route }) {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Description</Text>
           <Text style={styles.descriptionText}>
-            {asset.description && asset.description.trim()
-              ? asset.description
-              : 'No description added.'}
+            {descriptionText ? descriptionText : 'No description added.'}
           </Text>
         </View>
 
@@ -272,7 +369,8 @@ export default function AssetDetailsScreen({ navigation, route }) {
             <AppButton
               title="Edit"
               onPress={handleEdit}
-              accessibilityLabel={`Edit ${asset.assetName}`}
+              disabled={isDeleting}
+              accessibilityLabel={`Edit ${assetNameText}`}
             />
           </View>
           <View style={styles.actionButtonWrap}>
@@ -280,9 +378,12 @@ export default function AssetDetailsScreen({ navigation, route }) {
               title="Delete"
               variant="secondary"
               onPress={handleDelete}
+              loading={isDeleting}
+              loadingTitle="Deleting…"
+              disabled={isDeleting}
               style={styles.deleteButton}
               textStyle={styles.deleteButtonText}
-              accessibilityLabel={`Delete ${asset.assetName}`}
+              accessibilityLabel={`Delete ${assetNameText}`}
             />
           </View>
         </View>
@@ -339,21 +440,6 @@ const styles = StyleSheet.create({
   photo: {
     width: '100%',
     height: 240,
-    backgroundColor: '#EDF2EF',
-  },
-  photoPlaceholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.primaryLight,
-  },
-  placeholderIcon: {
-    fontSize: 36,
-    marginBottom: spacing.xs,
-  },
-  placeholderText: {
-    fontSize: fontSizes.sm,
-    color: colors.mutedText,
-    fontWeight: fontWeights.medium,
   },
   categoryBadge: {
     position: 'absolute',
@@ -497,31 +583,5 @@ const styles = StyleSheet.create({
   },
   deleteButtonText: {
     color: colors.danger,
-  },
-  stateCard: {
-    backgroundColor: colors.card,
-    borderRadius: borderRadius.lg,
-    padding: spacing.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    marginTop: spacing.xl,
-    ...shadows.card,
-  },
-  stateTitle: {
-    fontSize: fontSizes.lg,
-    fontWeight: fontWeights.bold,
-    color: colors.text,
-    marginBottom: spacing.xs,
-  },
-  stateText: {
-    fontSize: fontSizes.sm,
-    lineHeight: 20,
-    color: colors.mutedText,
-    textAlign: 'center',
-  },
-  stateButton: {
-    marginTop: spacing.lg,
-    alignSelf: 'stretch',
   },
 });

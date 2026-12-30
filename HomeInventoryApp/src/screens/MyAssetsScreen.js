@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SafeAreaView,
   View,
@@ -6,47 +6,96 @@ import {
   TextInput,
   FlatList,
   Pressable,
+  Alert,
   StyleSheet,
   StatusBar,
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AssetCard from '../components/AssetCard';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
+import { useSingleFlight } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 
 const CATEGORIES = ['All', 'Furniture', 'Jewellery', 'Electronics', 'Appliances'];
+const MAX_SEARCH_LENGTH = 100;
 
 export default function MyAssetsScreen({ navigation, route }) {
   const paramCategory = route?.params?.category;
   const initialCategory = CATEGORIES.includes(paramCategory) ? paramCategory : 'All';
+  const routeSuccessMessage =
+    typeof route?.params?.successMessage === 'string' ? route.params.successMessage : '';
 
   return (
     <MyAssetsContent
       key={initialCategory}
       navigation={navigation}
       initialCategory={initialCategory}
+      routeSuccessMessage={routeSuccessMessage}
+      routeParams={route?.params}
     />
   );
 }
 
-function MyAssetsContent({ navigation, initialCategory = 'All' }) {
-  const { assets, isLoading, error, refreshAssets, clearError } = useAsset();
+function MyAssetsContent({
+  navigation,
+  initialCategory = 'All',
+  routeSuccessMessage = '',
+  routeParams,
+}) {
+  const {
+    assets,
+    isLoading,
+    error,
+    loadErrorKind,
+    refreshAssets,
+    clearError,
+    resetUserAssets,
+  } = useAsset();
   const { depreciationRates } = useDepreciationSettings();
+  const { runExclusive, mountedRef } = useSingleFlight();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [dismissedParams, setDismissedParams] = useState(null);
+  const [resetError, setResetError] = useState('');
+
+  const addNavLockRef = useRef(0);
+  const detailsNavLockRef = useRef(0);
+
+  const successMessage =
+    routeSuccessMessage && routeParams !== dismissedParams ? routeSuccessMessage : '';
+
+  // Auto-hide success confirmations after a few seconds and clear the route param.
+  useEffect(() => {
+    if (!successMessage) return undefined;
+    const timer = setTimeout(() => {
+      setDismissedParams(routeParams);
+      navigation.setParams?.({ successMessage: undefined });
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [successMessage, routeParams, navigation]);
+
+  const dismissSuccessMessage = () => {
+    navigation.setParams?.({ successMessage: undefined });
+  };
 
   const filteredAssets = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
 
     return assets.filter((asset) => {
-      const matchesCategory = selectedCategory === 'All' || asset.category === selectedCategory;
+      const matchesCategory = selectedCategory === 'All' || asset?.category === selectedCategory;
 
       if (!matchesCategory) return false;
       if (!normalizedQuery) return true;
 
-      const name = (asset.assetName || '').toLowerCase();
-      const brand = (asset.brand || '').toLowerCase();
-      const serialNumber = (asset.serialNumber || '').toLowerCase();
+      const name = String(asset?.assetName ?? '').toLowerCase();
+      const brand = String(asset?.brand ?? '').toLowerCase();
+      const serialNumber = String(asset?.serialNumber ?? '').toLowerCase();
 
       return (
         name.includes(normalizedQuery) ||
@@ -56,9 +105,71 @@ function MyAssetsContent({ navigation, initialCategory = 'All' }) {
     });
   }, [assets, searchQuery, selectedCategory]);
 
+  const hasActiveFilter = Boolean(searchQuery.trim()) || selectedCategory !== 'All';
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('All');
+  };
+
+  const handleAddAsset = () => {
+    navigateWithCooldown(addNavLockRef, navigation, 'AddAsset', undefined, 800);
+  };
+
   const handleViewDetails = (asset) => {
     if (!asset?.id) return;
-    navigation.navigate('AssetDetails', { assetId: asset.id });
+    navigateWithCooldown(
+      detailsNavLockRef,
+      navigation,
+      'AssetDetails',
+      { assetId: asset.id },
+      800,
+    );
+  };
+
+  const handleRetry = () =>
+    runExclusive('retry-assets', async () => {
+      setIsRetrying(true);
+      setResetError('');
+      try {
+        await refreshAssets();
+      } finally {
+        if (mountedRef.current) setIsRetrying(false);
+      }
+    });
+
+  const confirmResetInventory = () => {
+    if (isResetting || isRetrying) return;
+    Alert.alert(
+      'Reset inventory to empty?',
+      'We could not read your saved inventory file. Resetting replaces the unreadable data with an empty inventory for your account so you can add items again. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reset Inventory',
+          style: 'destructive',
+          onPress: () => {
+            runExclusive('reset-assets', async () => {
+              setIsResetting(true);
+              try {
+                const result = await resetUserAssets();
+                if (!mountedRef.current) return;
+                if (result?.success) {
+                  setResetError('');
+                  Alert.alert('Inventory reset', 'You can now add your assets again.');
+                } else {
+                  setResetError(
+                    result?.error || 'Could not reset inventory storage. Please try again.',
+                  );
+                }
+              } finally {
+                if (mountedRef.current) setIsResetting(false);
+              }
+            });
+          },
+        },
+      ],
+    );
   };
 
   const renderItem = ({ item }) => (
@@ -69,6 +180,61 @@ function MyAssetsContent({ navigation, initialCategory = 'All' }) {
       style={styles.assetCard}
     />
   );
+
+  const renderEmptyState = () => {
+    if (isLoading) {
+      return (
+        <EmptyState
+          loading
+          loadingLabel="Loading your assets…"
+          title="Loading inventory"
+          message="Fetching your saved items from device storage."
+        />
+      );
+    }
+
+    if (loadErrorKind) {
+      return (
+        <EmptyState
+          icon="⚠️"
+          title="Inventory unavailable"
+          message="We could not read your saved inventory, so your items are not shown right now. Tap Retry above to try loading them again — nothing has been overwritten."
+          actionTitle="Retry Loading"
+          onAction={handleRetry}
+          actionLoading={isRetrying}
+          secondaryActionTitle={loadErrorKind === 'corrupt' ? 'Reset Inventory' : undefined}
+          onSecondaryAction={loadErrorKind === 'corrupt' ? confirmResetInventory : undefined}
+          secondaryActionLoading={isResetting}
+        />
+      );
+    }
+
+    if (assets.length === 0) {
+      return (
+        <EmptyState
+          icon="🏡"
+          title="No assets registered yet"
+          message="Your inventory is empty. Register your first belonging to start tracking its details, photos, and estimated value."
+          actionTitle="Add Your First Asset"
+          onAction={handleAddAsset}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon="🔍"
+        title="No matching assets"
+        message={
+          hasActiveFilter
+            ? 'None of your items match the current search or category filter.'
+            : 'No items to show.'
+        }
+        actionTitle="Clear search & filters"
+        onAction={clearFilters}
+      />
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -88,26 +254,35 @@ function MyAssetsContent({ navigation, initialCategory = 'All' }) {
         <Text style={styles.title}>My Assets</Text>
         <Text style={styles.subtitle}>Manage and track your registered household belongings.</Text>
 
+        {successMessage ? (
+          <FeedbackBanner
+            type="success"
+            title="Saved"
+            message={successMessage}
+            onDismiss={dismissSuccessMessage}
+          />
+        ) : null}
+
         {error ? (
-          <View style={styles.errorBanner} accessibilityRole="alert">
-            <Text style={styles.errorBannerText}>{error}</Text>
-            <View style={styles.errorBannerActions}>
-              <Pressable
-                onPress={() => refreshAssets()}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.errorBannerButton, pressed && styles.pressed]}
-              >
-                <Text style={styles.errorBannerButtonText}>Retry</Text>
-              </Pressable>
-              <Pressable
-                onPress={clearError}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.errorBannerButton, pressed && styles.pressed]}
-              >
-                <Text style={styles.errorBannerButtonText}>Dismiss</Text>
-              </Pressable>
-            </View>
-          </View>
+          <FeedbackBanner
+            type="error"
+            title={loadErrorKind ? "Couldn't load your inventory" : "Couldn't save changes"}
+            message={error}
+            actionLabel="Retry"
+            onAction={handleRetry}
+            actionLoading={isRetrying || isResetting}
+            secondaryActionLabel={loadErrorKind === 'corrupt' ? 'Reset Inventory' : undefined}
+            onSecondaryAction={loadErrorKind === 'corrupt' ? confirmResetInventory : undefined}
+            onDismiss={loadErrorKind ? undefined : clearError}
+          />
+        ) : null}
+
+        {resetError ? (
+          <FeedbackBanner
+            type="error"
+            message={resetError}
+            onDismiss={() => setResetError('')}
+          />
         ) : null}
 
         <View style={styles.searchContainer}>
@@ -115,15 +290,26 @@ function MyAssetsContent({ navigation, initialCategory = 'All' }) {
           <TextInput
             style={styles.searchInput}
             value={searchQuery}
-            onChangeText={setSearchQuery}
+            onChangeText={(text) => setSearchQuery(text.slice(0, MAX_SEARCH_LENGTH))}
             placeholder="Search by name, brand, or serial..."
             placeholderTextColor={colors.mutedText}
+            maxLength={MAX_SEARCH_LENGTH}
             autoCorrect={false}
             autoCapitalize="none"
             returnKeyType="search"
             clearButtonMode="while-editing"
             accessibilityLabel="Search assets"
           />
+          {searchQuery ? (
+            <Pressable
+              onPress={() => setSearchQuery('')}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+            >
+              <Text style={styles.clearSearchText}>✕</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <View style={styles.filterRow}>
@@ -151,35 +337,27 @@ function MyAssetsContent({ navigation, initialCategory = 'All' }) {
         </View>
 
         <Text style={styles.resultCount}>
-          {filteredAssets.length} {filteredAssets.length === 1 ? 'item' : 'items'}
+          {isLoading
+            ? 'Loading items…'
+            : `${filteredAssets.length} ${filteredAssets.length === 1 ? 'item' : 'items'}${
+                hasActiveFilter ? ` (filtered from ${assets.length})` : ''
+              }`}
         </Text>
 
         <FlatList
-          data={filteredAssets}
-          keyExtractor={(item, index) => String(item.id ?? index)}
+          data={isLoading ? [] : filteredAssets}
+          keyExtractor={(item, index) => String(item?.id ?? index)}
           renderItem={renderItem}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
-          ListEmptyComponent={
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyTitle}>
-                {isLoading ? 'Loading assets...' : 'No assets found'}
-              </Text>
-              {!isLoading ? (
-                <Text style={styles.emptyText}>
-                  {searchQuery.trim() || selectedCategory !== 'All'
-                    ? 'Try a different search or category filter.'
-                    : 'Tap the + button to add your first asset.'}
-                </Text>
-              ) : null}
-            </View>
-          }
+          keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={renderEmptyState}
         />
       </View>
 
       <Pressable
         style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
-        onPress={() => navigation.navigate('AddAsset')}
+        onPress={handleAddAsset}
         accessibilityRole="button"
         accessibilityLabel="Add a new asset"
       >
@@ -229,33 +407,11 @@ const styles = StyleSheet.create({
     color: colors.mutedText,
     marginBottom: spacing.md,
   },
-  errorBanner: {
-    backgroundColor: '#FDECEC',
-    borderWidth: 1,
-    borderColor: '#F5B5B5',
-    borderRadius: borderRadius.md,
-    padding: spacing.sm,
-    marginBottom: spacing.md,
-  },
-  errorBannerText: {
+  clearSearchText: {
     fontSize: fontSizes.sm,
-    lineHeight: 20,
-    color: colors.danger,
-  },
-  errorBannerActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    marginTop: spacing.xs,
-  },
-  errorBannerButton: {
-    paddingVertical: 4,
-    paddingHorizontal: spacing.sm,
-    marginLeft: spacing.xs,
-  },
-  errorBannerButtonText: {
-    fontSize: fontSizes.sm,
-    fontWeight: fontWeights.semibold,
-    color: colors.danger,
+    color: colors.mutedText,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
   },
   searchContainer: {
     flexDirection: 'row',
@@ -313,31 +469,10 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingBottom: 100,
+    flexGrow: 1,
   },
   assetCard: {
     marginBottom: spacing.md,
-  },
-  emptyState: {
-    backgroundColor: colors.card,
-    borderRadius: borderRadius.lg,
-    padding: spacing.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    marginTop: spacing.lg,
-    ...shadows.sm,
-  },
-  emptyTitle: {
-    fontSize: fontSizes.lg,
-    fontWeight: fontWeights.semibold,
-    color: colors.text,
-    marginBottom: spacing.xs,
-  },
-  emptyText: {
-    fontSize: fontSizes.sm,
-    lineHeight: 20,
-    color: colors.mutedText,
-    textAlign: 'center',
   },
   fab: {
     position: 'absolute',

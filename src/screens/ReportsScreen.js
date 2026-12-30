@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -10,6 +10,8 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import {
   StackedCategoryBar,
   ChartLegend,
@@ -24,6 +26,9 @@ import {
   getCategoryStyle,
 } from '../utils/categorySummary';
 import { DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
+import { formatCurrencyTotal as formatCurrency } from '../utils/formatting';
+import { useSingleFlight } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 
 const FILTER_OPTIONS = ['All', ...ASSET_CATEGORIES];
 
@@ -33,23 +38,41 @@ const METRIC_OPTIONS = [
   { key: 'count', label: 'Asset Count' },
 ];
 
-const formatCurrency = (value) => {
-  const numeric = Number(value);
-  const safe = Number.isFinite(numeric) ? numeric : 0;
-  const fixed = safe.toFixed(2);
-  const [whole, decimals] = fixed.split('.');
-  const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `$${withCommas}.${decimals}`;
-};
-
 export default function ReportsScreen({ navigation, route }) {
-  const { assets, isLoading } = useAsset();
-  const { depreciationRates } = useDepreciationSettings();
-
   const routeCategory = route?.params?.category;
   const initialCategory = FILTER_OPTIONS.includes(routeCategory) ? routeCategory : 'All';
+
+  return (
+    <ReportsContent
+      key={initialCategory}
+      navigation={navigation}
+      initialCategory={initialCategory}
+    />
+  );
+}
+
+function ReportsContent({ navigation, initialCategory = 'All' }) {
+  const { assets, isLoading, error, loadErrorKind, refreshAssets, clearError } = useAsset();
+  const { depreciationRates } = useDepreciationSettings();
+
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
   const [selectedMetric, setSelectedMetric] = useState('replacement');
+  const [isRetrying, setIsRetrying] = useState(false);
+  const { runExclusive, mountedRef } = useSingleFlight();
+  const navTapRef = useRef(0);
+
+  const navigateOnce = (routeName, params) =>
+    navigateWithCooldown(navTapRef, navigation, routeName, params, 700);
+
+  const handleRetry = () =>
+    runExclusive('retry-reports-assets', async () => {
+      setIsRetrying(true);
+      try {
+        await refreshAssets();
+      } finally {
+        if (mountedRef.current) setIsRetrying(false);
+      }
+    });
 
   const summaryData = useMemo(
     () =>
@@ -94,14 +117,14 @@ export default function ReportsScreen({ navigation, route }) {
   };
 
   const handleOpenInMyAssets = (category) => {
-    navigation.navigate('MyAssets', {
+    navigateOnce('MyAssets', {
       category: category === 'All' ? undefined : category,
     });
   };
 
   const handleOpenAsset = (assetId) => {
     if (!assetId) return;
-    navigation.navigate('AssetDetails', { assetId });
+    navigateOnce('AssetDetails', { assetId });
   };
 
   const formatMetricValue = (value) =>
@@ -137,6 +160,18 @@ export default function ReportsScreen({ navigation, route }) {
           Compare furniture, jewellery, electronics, and appliances by count, purchase value, and estimated replacement value.
         </Text>
 
+        {error ? (
+          <FeedbackBanner
+            type="error"
+            title={loadErrorKind ? "Couldn't load your inventory" : 'Inventory storage error'}
+            message={error}
+            actionLabel="Retry"
+            onAction={handleRetry}
+            actionLoading={isRetrying}
+            onDismiss={loadErrorKind ? undefined : clearError}
+          />
+        ) : null}
+
         <View style={[styles.generatorBanner, styles.pdfBanner]}>
           <Text style={styles.generatorTitle}>Export a professional PDF report</Text>
           <Text style={styles.generatorText}>
@@ -144,7 +179,7 @@ export default function ReportsScreen({ navigation, route }) {
           </Text>
           <AppButton
             title="Export PDF Report"
-            onPress={() => navigation.navigate('PdfReport')}
+            onPress={() => navigateOnce('PdfReport')}
             accessibilityLabel="Export professional PDF report with preview, save, and share"
           />
         </View>
@@ -156,11 +191,37 @@ export default function ReportsScreen({ navigation, route }) {
           </Text>
           <AppButton
             title="Create Insurance / Theft Report"
-            onPress={() => navigation.navigate('Report')}
+            onPress={() => navigateOnce('Report')}
             accessibilityLabel="Create an insurance claim or theft report asset register"
           />
         </View>
 
+        {isLoading ? (
+          <EmptyState
+            loading
+            loadingLabel="Loading your inventory…"
+            title="Preparing category summary"
+            message="Crunching counts, purchase totals, and replacement values for your items."
+          />
+        ) : loadErrorKind ? (
+          <EmptyState
+            icon="⚠️"
+            title="Summary unavailable"
+            message="We could not read your saved inventory, so category totals cannot be shown right now. Tap Retry to load them again."
+            actionTitle="Retry Loading"
+            onAction={handleRetry}
+            actionLoading={isRetrying}
+          />
+        ) : assets.length === 0 ? (
+          <EmptyState
+            icon="🏡"
+            title="No assets registered yet"
+            message="Once you register your first household item, you'll see category breakdowns, value charts, and summaries here."
+            actionTitle="Add Your First Asset"
+            onAction={() => navigateOnce('AddAsset')}
+          />
+        ) : (
+          <>
         {/* Category-based filtering */}
         <View style={styles.filterSection}>
           <Text style={styles.filterLabel}>Filter by category</Text>
@@ -281,12 +342,7 @@ export default function ReportsScreen({ navigation, route }) {
             : `${selectedCategory} Summary`}
         </Text>
 
-        {isLoading ? (
-          <View style={styles.card}>
-            <Text style={styles.emptyText}>Loading assets...</Text>
-          </View>
-        ) : (
-          filteredSummaries.map((item) => {
+        {filteredSummaries.map((item) => {
             const countLabel = `${item.count} ${item.count === 1 ? 'asset' : 'assets'}`;
             const shareRatio =
               selectedCategory === 'All'
@@ -354,8 +410,7 @@ export default function ReportsScreen({ navigation, route }) {
                 </View>
               </View>
             );
-          })
-        )}
+        })}
 
         {/* Filtered asset list */}
         <View style={styles.card}>
@@ -366,32 +421,31 @@ export default function ReportsScreen({ navigation, route }) {
           </View>
 
           {filteredAssets.length === 0 ? (
-            <View style={styles.emptyWrap}>
-              <Text style={styles.emptyTitle}>No assets in this category</Text>
-              <Text style={styles.emptyText}>
-                {isLoading
-                  ? 'Loading your inventory...'
-                  : selectedCategory === 'All'
-                    ? 'Add assets to see category-wise values and summaries.'
-                    : `Add a ${selectedCategory.toLowerCase()} asset or choose a different category filter.`}
-              </Text>
-              {!isLoading ? (
-                <AppButton
-                  title="Add Asset"
-                  onPress={() => navigation.navigate('AddAsset')}
-                  style={styles.emptyButton}
-                />
-              ) : null}
-            </View>
+            <EmptyState
+              compact
+              style={styles.inlineEmptyState}
+              icon="🔍"
+              title="No assets in this category"
+              message={`No items are filed under ${selectedCategory} yet. Add one or switch back to All categories.`}
+              actionTitle={selectedCategory === 'All' ? 'Add Asset' : `Add ${selectedCategory} Item`}
+              onAction={() => navigateOnce('AddAsset')}
+              secondaryActionTitle={selectedCategory === 'All' ? undefined : 'Show All Categories'}
+              onSecondaryAction={
+                selectedCategory === 'All' ? undefined : () => setSelectedCategory('All')
+              }
+            />
           ) : (
             filteredAssets.map((asset) => {
-              const style = getCategoryStyle(asset.category);
+              const style = getCategoryStyle(asset?.category);
+              const nameText = String(asset?.assetName || 'Unnamed asset');
+              const categoryText = String(asset?.category || 'Uncategorized');
+              const brandText = asset?.brand ? String(asset.brand) : '';
               return (
                 <Pressable
-                  key={String(asset.id)}
-                  onPress={() => handleOpenAsset(asset.id)}
+                  key={String(asset?.id)}
+                  onPress={() => handleOpenAsset(asset?.id)}
                   accessibilityRole="button"
-                  accessibilityLabel={`View details for ${asset.assetName}`}
+                  accessibilityLabel={`View details for ${nameText}`}
                   style={({ pressed }) => [styles.assetRow, pressed && styles.pressed]}
                 >
                   <View style={styles.assetRowLeft}>
@@ -400,17 +454,17 @@ export default function ReportsScreen({ navigation, route }) {
                         style={[styles.assetColorDot, { backgroundColor: style.color }]}
                       />
                       <Text style={styles.assetRowName} numberOfLines={1}>
-                        {asset.assetName || 'Unnamed asset'}
+                        {nameText}
                       </Text>
                     </View>
                     <Text style={styles.assetRowMeta} numberOfLines={1}>
-                      {asset.category || 'Uncategorized'}
-                      {asset.brand ? ` • ${asset.brand}` : ''}
+                      {categoryText}
+                      {brandText ? ` • ${brandText}` : ''}
                     </Text>
                   </View>
                   <View style={styles.assetRowRight}>
                     <Text style={styles.assetRowPrice}>
-                      {formatCurrency(asset.purchasePrice)}
+                      {formatCurrency(asset?.purchasePrice)}
                     </Text>
                     <Text style={styles.assetRowChevron}>›</Text>
                   </View>
@@ -421,6 +475,8 @@ export default function ReportsScreen({ navigation, route }) {
 
           <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
         </View>
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -787,6 +843,13 @@ const styles = StyleSheet.create({
   emptyButton: {
     alignSelf: 'stretch',
     marginTop: spacing.md,
+  },
+  inlineEmptyState: {
+    backgroundColor: colors.background,
+    borderWidth: 0,
+    marginBottom: spacing.sm,
+    shadowOpacity: 0,
+    elevation: 0,
   },
   disclaimerText: {
     fontSize: fontSizes.xs,

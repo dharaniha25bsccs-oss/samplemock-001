@@ -1,7 +1,8 @@
 import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
+import FeedbackBanner from './FeedbackBanner';
 
 const CATEGORIES = ['Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 const ANNUAL_STEP = 0.01; // 1 percentage point
@@ -52,11 +53,21 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
   const {
     depreciationRates,
     coverageRate,
+    isLoading,
+    hydrated,
+    error,
+    saveFailed,
     setAnnualRate,
     setMaxDepreciation,
     setCoverageRate,
     resetSettings,
+    reloadSettings,
+    retrySaveSettings,
   } = useDepreciationSettings();
+
+  // Steppers and coverage presets are locked until saved settings are loaded so a tap
+  // can never persist default rates over another account's saved assumptions.
+  const controlsDisabled = isLoading || !hydrated;
 
   return (
     <View style={styles.card}>
@@ -64,6 +75,24 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
       <Text style={styles.subtitle}>
         Adjust annual depreciation rates and maximum depreciation limits to see how estimated values and insurance coverage change.
       </Text>
+
+      {isLoading ? (
+        <View style={styles.loadingRow}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={styles.loadingText}>Loading your saved assumptions…</Text>
+        </View>
+      ) : null}
+
+      {error ? (
+        <FeedbackBanner
+          type="error"
+          title="Depreciation settings"
+          message={error}
+          actionLabel={saveFailed ? 'Retry Save' : 'Retry'}
+          onAction={saveFailed ? retrySaveSettings : reloadSettings}
+          actionLoading={isLoading}
+        />
+      ) : null}
 
       {CATEGORIES.map((category) => {
         const config = depreciationRates[category];
@@ -82,8 +111,8 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
               label="Annual rate"
               valueLabel={toPercentLabel(config.annualRate)}
               accessibilityPrefix={`${category} annual depreciation rate`}
-              decreaseDisabled={config.annualRate <= 0}
-              increaseDisabled={config.annualRate >= 1}
+              decreaseDisabled={controlsDisabled || config.annualRate <= 0}
+              increaseDisabled={controlsDisabled || config.annualRate >= 1}
               onDecrease={() => setAnnualRate(category, Number((config.annualRate - ANNUAL_STEP).toFixed(4)))}
               onIncrease={() => setAnnualRate(category, Number((config.annualRate + ANNUAL_STEP).toFixed(4)))}
             />
@@ -92,8 +121,8 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
               label="Max depreciation"
               valueLabel={toPercentLabel(config.maxDepreciation)}
               accessibilityPrefix={`${category} maximum depreciation limit`}
-              decreaseDisabled={config.maxDepreciation <= 0}
-              increaseDisabled={config.maxDepreciation >= 1}
+              decreaseDisabled={controlsDisabled || config.maxDepreciation <= 0}
+              increaseDisabled={controlsDisabled || config.maxDepreciation >= 1}
               onDecrease={() =>
                 setMaxDepreciation(
                   category,
@@ -124,13 +153,15 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
                 <Pressable
                   key={preset}
                   onPress={() => setCoverageRate(preset)}
+                  disabled={controlsDisabled}
                   accessibilityRole="button"
-                  accessibilityState={{ selected }}
+                  accessibilityState={{ selected, disabled: controlsDisabled }}
                   accessibilityLabel={`Set coverage basis to ${Math.round(preset * 100)} percent`}
                   style={({ pressed }) => [
                     styles.coverageChip,
                     selected && styles.coverageChipSelected,
-                    pressed && styles.pressed,
+                    controlsDisabled && styles.stepperButtonDisabled,
+                    pressed && !controlsDisabled && styles.pressed,
                   ]}
                 >
                   <Text
@@ -147,9 +178,15 @@ export default function DepreciationAssumptionsCard({ showCoverageControl = true
 
       <Pressable
         onPress={resetSettings}
+        disabled={isLoading}
         accessibilityRole="button"
+        accessibilityState={{ disabled: isLoading }}
         accessibilityLabel="Reset depreciation assumptions to defaults"
-        style={({ pressed }) => [styles.resetButton, pressed && styles.pressed]}
+        style={({ pressed }) => [
+          styles.resetButton,
+          isLoading && styles.stepperButtonDisabled,
+          pressed && !isLoading && styles.pressed,
+        ]}
       >
         <Text style={styles.resetButtonText}>Reset to defaults</Text>
       </Pressable>
@@ -182,6 +219,16 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.mutedText,
     marginBottom: spacing.md,
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
+  },
+  loadingText: {
+    marginLeft: spacing.sm,
+    fontSize: fontSizes.sm,
+    color: colors.mutedText,
   },
   categoryBlock: {
     borderTopWidth: 1,

@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
   View,
   Text,
-  Image,
   Pressable,
   Alert,
   ActivityIndicator,
@@ -14,10 +13,15 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import AssetImage from '../components/AssetImage';
+import EmptyState from '../components/EmptyState';
+import FeedbackBanner from '../components/FeedbackBanner';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 import { ASSET_CATEGORIES } from '../utils/categorySummary';
+import { useMountedRef } from '../utils/useAsyncGuards';
+import { navigateWithCooldown } from '../utils/navigationThrottle';
 import {
   buildPdfReportData,
   buildPdfReportHtml,
@@ -43,12 +47,20 @@ import {
 const PICKER_FILTERS = ['All', ...ASSET_CATEGORIES];
 const COVERAGE_PRESETS = [0.8, 0.9, 1];
 
+const asSafeString = (value) => {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+};
+
 export default function PdfReportScreen({ navigation }) {
   const { user } = useAuth();
-  const { assets, isLoading } = useAsset();
+  const { assets, isLoading, error, loadErrorKind, refreshAssets, clearError } = useAsset();
   const { depreciationRates, coverageRate, setCoverageRate } = useDepreciationSettings();
 
   const isWebPlatform = Platform.OS === 'web';
+  const userId = typeof user?.id === 'string' && user.id ? user.id : null;
 
   const [scopeMode, setScopeMode] = useState('all'); // 'all' | 'custom'
   const [deselectedIds, setDeselectedIds] = useState([]);
@@ -61,28 +73,44 @@ export default function PdfReportScreen({ navigation }) {
   const [generated, setGenerated] = useState(null);
   const [showContentPreview, setShowContentPreview] = useState(true);
   const [statusMessage, setStatusMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
 
   const [savedPdfs, setSavedPdfs] = useState([]);
   const [savedPdfsVersion, setSavedPdfsVersion] = useState(0);
   const [savedListError, setSavedListError] = useState('');
+  const [loadedLibraryKey, setLoadedLibraryKey] = useState('');
+  const [isRetryingAssets, setIsRetryingAssets] = useState(false);
 
-  // Load saved library PDFs asynchronously on mount and after library changes.
+  const generateLockRef = useRef(false);
+  const busyLockRef = useRef(false);
+  const navTapRef = useRef(0);
+  const mountedRef = useMountedRef();
+
+  const libraryKey = `${userId || 'guest'}::${savedPdfsVersion}`;
+  const isLibraryLoading =
+    !isWebPlatform && Boolean(userId) && loadedLibraryKey !== libraryKey;
+
+  // Load this account's saved library PDFs asynchronously on mount and after library changes.
   useEffect(() => {
     let cancelled = false;
 
     const loadLibrary = async () => {
       if (isWebPlatform) return;
       try {
-        const items = await Promise.resolve().then(() => listSavedLibraryPdfs());
+        const items = userId
+          ? await Promise.resolve().then(() => listSavedLibraryPdfs(userId))
+          : [];
         if (!cancelled) {
           setSavedPdfs(items);
           setSavedListError('');
+          setLoadedLibraryKey(libraryKey);
         }
-      } catch (error) {
-        console.error('Failed to list saved PDFs:', error);
+      } catch (listError) {
+        console.error('Failed to list saved PDFs:', listError);
         if (!cancelled) {
           setSavedPdfs([]);
-          setSavedListError('Could not load saved PDFs from storage.');
+          setSavedListError('Could not load saved PDFs from storage. Tap Retry to try again.');
+          setLoadedLibraryKey(libraryKey);
         }
       }
     };
@@ -91,13 +119,21 @@ export default function PdfReportScreen({ navigation }) {
     return () => {
       cancelled = true;
     };
-  }, [isWebPlatform, savedPdfsVersion]);
+  }, [isWebPlatform, savedPdfsVersion, userId, libraryKey]);
 
   const deselectedSet = useMemo(() => new Set(deselectedIds), [deselectedIds]);
 
+  const validAssets = useMemo(
+    () => assets.filter((item) => item && typeof item === 'object'),
+    [assets],
+  );
+
   const selectedAssets = useMemo(
-    () => (scopeMode === 'all' ? assets : assets.filter((item) => !deselectedSet.has(String(item.id)))),
-    [assets, scopeMode, deselectedSet],
+    () =>
+      scopeMode === 'all'
+        ? validAssets
+        : validAssets.filter((item) => !deselectedSet.has(String(item.id))),
+    [validAssets, scopeMode, deselectedSet],
   );
 
   const selectedIdSet = useMemo(
@@ -106,9 +142,9 @@ export default function PdfReportScreen({ navigation }) {
   );
 
   const visiblePickerAssets = useMemo(() => {
-    if (pickerFilter === 'All') return assets;
-    return assets.filter((item) => (item?.category || 'Uncategorized') === pickerFilter);
-  }, [assets, pickerFilter]);
+    if (pickerFilter === 'All') return validAssets;
+    return validAssets.filter((item) => (item.category || 'Uncategorized') === pickerFilter);
+  }, [validAssets, pickerFilter]);
 
   const toggleAsset = (assetId) => {
     const key = String(assetId);
@@ -128,6 +164,7 @@ export default function PdfReportScreen({ navigation }) {
   };
 
   const handleBack = () => {
+    if (generateLockRef.current || busyLockRef.current) return;
     if (navigation.canGoBack()) {
       navigation.goBack();
     } else {
@@ -135,29 +172,61 @@ export default function PdfReportScreen({ navigation }) {
     }
   };
 
+  const openAddAsset = () =>
+    navigateWithCooldown(navTapRef, navigation, 'AddAsset', undefined, 700);
+
+  const handleRetryAssets = async () => {
+    if (isRetryingAssets) return;
+    setIsRetryingAssets(true);
+    try {
+      await refreshAssets();
+    } finally {
+      if (mountedRef.current) setIsRetryingAssets(false);
+    }
+  };
+
   const handleGenerate = async () => {
+    if (generateLockRef.current || busyLockRef.current) return;
+    if (isLoading || loadErrorKind) {
+      Alert.alert(
+        'Inventory not ready',
+        'Please wait until your saved inventory has loaded successfully before generating a PDF.',
+      );
+      return;
+    }
     if (selectedAssets.length === 0) {
       Alert.alert('No assets selected', 'Select at least one asset to include in your PDF report.');
       return;
     }
+    if (!userId) {
+      Alert.alert('Please log in again', 'Your session has expired. Log in to create a PDF report.');
+      return;
+    }
 
+    generateLockRef.current = true;
     setIsGenerating(true);
     setStatusMessage('');
+    setErrorMessage('');
     setProgressText('Preparing report…');
 
     try {
       let photoMap = {};
       if (includePhotos) {
         const photoResult = await embedAssetPhotographs(selectedAssets, (done, total) => {
-          setProgressText(`Preparing photographs (${done} of ${total})…`);
+          if (mountedRef.current) {
+            setProgressText(`Preparing photographs (${done} of ${total})…`);
+          }
         });
-        photoMap = photoResult.photoMap;
+        photoMap = photoResult?.photoMap || {};
       }
 
+      if (!mountedRef.current) return;
+
       setProgressText('Building professional report layout…');
+      const fullName = asSafeString(user?.fullName || user?.name || '');
       const reportData = buildPdfReportData({
         assets: selectedAssets,
-        user: { fullName: user?.fullName || user?.name || '' },
+        user: { fullName },
         depreciationConfig: depreciationRates,
         coverageRate,
         photoMap,
@@ -165,6 +234,7 @@ export default function PdfReportScreen({ navigation }) {
       const html = buildPdfReportHtml(reportData, { includeScreenToolbar: isWebPlatform });
 
       if (isWebPlatform) {
+        if (!mountedRef.current) return;
         setGenerated({
           isWeb: true,
           uri: null,
@@ -184,6 +254,7 @@ export default function PdfReportScreen({ navigation }) {
       } else {
         setProgressText('Rendering PDF pages…');
         const pdfFile = await generatePdfFileFromHtml(html);
+        if (!mountedRef.current) return;
         setGenerated({
           isWeb: false,
           uri: pdfFile.uri,
@@ -198,31 +269,40 @@ export default function PdfReportScreen({ navigation }) {
         });
         setStatusMessage('PDF generated. Preview, save, or share it below.');
       }
-    } catch (error) {
-      console.error('PDF generation failed:', error);
-      Alert.alert(
-        'Could not generate PDF',
-        error?.message || 'Something went wrong while creating the PDF. Please try again.',
-      );
+    } catch (genError) {
+      console.error('PDF generation failed:', genError);
+      if (mountedRef.current) {
+        setErrorMessage(
+          genError?.message || 'Something went wrong while creating the PDF. Please try again.',
+        );
+      }
     } finally {
-      setIsGenerating(false);
-      setProgressText('');
+      generateLockRef.current = false;
+      if (mountedRef.current) {
+        setIsGenerating(false);
+        setProgressText('');
+      }
     }
   };
 
   const runAction = async (key, task) => {
+    if (busyLockRef.current || generateLockRef.current) return;
+    busyLockRef.current = true;
     setBusyAction(key);
     setStatusMessage('');
+    setErrorMessage('');
     try {
       await task();
-    } catch (error) {
-      console.error(`PDF action failed (${key}):`, error);
-      Alert.alert(
-        'Action could not be completed',
-        error?.message || 'Please try again, or use another export option.',
-      );
+    } catch (actionError) {
+      console.error(`PDF action failed (${key}):`, actionError);
+      if (mountedRef.current) {
+        setErrorMessage(
+          actionError?.message || 'Please try again, or use another export option.',
+        );
+      }
     } finally {
-      setBusyAction('');
+      busyLockRef.current = false;
+      if (mountedRef.current) setBusyAction('');
     }
   };
 
@@ -241,6 +321,7 @@ export default function PdfReportScreen({ navigation }) {
       }
 
       const mode = await previewPdfFile(generated.uri);
+      if (!mountedRef.current) return;
       setStatusMessage(
         mode === 'print-preview'
           ? 'Opened the system PDF preview. (Tip: in the print preview you can pinch to zoom pages or save the PDF.)'
@@ -251,8 +332,12 @@ export default function PdfReportScreen({ navigation }) {
   const handleSaveToLibrary = () =>
     runAction('save-library', async () => {
       if (!generated || generated.isWeb) return;
+      if (!userId) {
+        throw new Error('Please log in again before saving a PDF to your library.');
+      }
       const savedUri = generated.uri;
-      await savePdfToLibrary(savedUri, generated.fileName);
+      await savePdfToLibrary(savedUri, generated.fileName, userId);
+      if (!mountedRef.current) return;
       setGenerated((prev) =>
         prev && prev.uri === savedUri ? { ...prev, isSavedToLibrary: true } : prev,
       );
@@ -263,10 +348,10 @@ export default function PdfReportScreen({ navigation }) {
   const handleSaveExternal = (uri) =>
     runAction(`save-external-${uri}`, async () => {
       const result = await savePdfToUserChosenLocation(uri);
+      if (!mountedRef.current) return;
       if (result.cancelled) return;
       if (result.mode === 'folder') {
         setStatusMessage('PDF saved to your chosen folder.');
-        Alert.alert('PDF saved', 'Your PDF report was saved to the folder you selected.');
       } else if (result.mode === 'share-sheet') {
         setStatusMessage(
           'In the share menu, choose "Save to Files" to save a copy to Files, iCloud Drive, or On My iPhone.',
@@ -282,32 +367,46 @@ export default function PdfReportScreen({ navigation }) {
   const handleShare = (uri) =>
     runAction(`share-${uri}`, async () => {
       const result = await sharePdfFile(uri);
+      if (!mountedRef.current) return;
       if (!result.shared) {
         Alert.alert(
           'Sharing not available',
           'File sharing is not available on this device. Try Preview PDF or Save to Folder instead.',
         );
+      } else {
+        setStatusMessage('Share sheet closed.');
       }
     });
 
   const handlePrint = (uri) =>
     runAction(`print-${uri}`, async () => {
       await printPdfFile(uri);
+      if (mountedRef.current) setStatusMessage('Print dialog closed.');
     });
 
   const handleDeleteSaved = (item) => {
+    if (busyLockRef.current || generateLockRef.current) return;
+    if (!userId) return;
     Alert.alert('Delete saved PDF?', `"${item.fileName}" will be removed from this device.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: () => {
+          if (busyLockRef.current) return;
+          busyLockRef.current = true;
           try {
-            deleteLibraryPdf(item.uri);
+            deleteLibraryPdf(item.uri, userId);
+            if (!mountedRef.current) return;
             setSavedPdfsVersion((version) => version + 1);
             setStatusMessage('Saved PDF removed.');
-          } catch (error) {
-            Alert.alert('Could not delete PDF', error?.message || 'Please try again.');
+            setErrorMessage('');
+          } catch (deleteError) {
+            if (mountedRef.current) {
+              setErrorMessage(deleteError?.message || 'Could not delete PDF. Please try again.');
+            }
+          } finally {
+            busyLockRef.current = false;
           }
         },
       },
@@ -318,13 +417,18 @@ export default function PdfReportScreen({ navigation }) {
     runAction('web-print', async () => {
       if (!generated?.html) return;
       await printWebHtml(generated.html);
+      if (!mountedRef.current) return;
       setStatusMessage('Print dialog opened. Choose "Save as PDF" as the destination to save your PDF.');
     });
 
   const handleWebDownloadHtml = () => {
-    if (!generated?.html) return;
-    downloadWebHtml(generated.html, generated.fileName);
-    setStatusMessage('Downloaded an HTML copy (open it in any browser to print or save as PDF).');
+    if (!generated?.html || busyLockRef.current) return;
+    try {
+      downloadWebHtml(generated.html, generated.fileName);
+      setStatusMessage('Downloaded an HTML copy (open it in any browser to print or save as PDF).');
+    } catch (downloadError) {
+      setErrorMessage(downloadError?.message || 'Could not download the HTML copy. Please try again.');
+    }
   };
 
   const renderDocumentPreview = (reportData) => (
@@ -376,24 +480,24 @@ export default function PdfReportScreen({ navigation }) {
       {reportData.items.map((item, index) => (
         <View key={String(item.id ?? index)} style={styles.docItemCard}>
           <View style={styles.docItemTopRow}>
-            {item.imageUri && generated?.includePhotos ? (
-              <Image
-                source={{ uri: item.imageUri }}
-                style={styles.docThumb}
-                resizeMode="cover"
-                accessibilityLabel={`Photograph of ${item.assetName}`}
-              />
-            ) : (
-              <View style={[styles.docThumb, styles.docThumbPlaceholder]}>
-                <Text style={styles.docThumbEmoji}>📷</Text>
-                <Text style={styles.docThumbNoPhoto}>No photo</Text>
-              </View>
-            )}
+            <AssetImage
+              uri={
+                generated?.includePhotos && typeof item.imageUri === 'string'
+                  ? item.imageUri
+                  : ''
+              }
+              style={styles.docThumb}
+              compact
+              placeholderIcon="📷"
+              placeholderText="No photo"
+              brokenText="Photo unavailable"
+              accessibilityLabel={`Photograph of ${item.assetName}`}
+            />
             <View style={styles.docItemHeaderText}>
               <Text style={styles.docItemName}>
-                {index + 1}. {item.assetName}
+                {index + 1}. {String(item.assetName || 'Unnamed asset')}
               </Text>
-              <Text style={styles.docItemCategory}>{item.category}</Text>
+              <Text style={styles.docItemCategory}>{String(item.category || 'Uncategorized')}</Text>
               {item.brand || item.model ? (
                 <Text style={styles.docItemBrandModel}>
                   {[item.brand, item.model].filter(Boolean).join(' · ')}
@@ -444,9 +548,15 @@ export default function PdfReportScreen({ navigation }) {
       >
         <Pressable
           onPress={handleBack}
+          disabled={isGenerating || Boolean(busyAction)}
           accessibilityRole="button"
           accessibilityLabel="Go back"
-          style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
+          accessibilityState={{ disabled: isGenerating || Boolean(busyAction) }}
+          style={({ pressed }) => [
+            styles.backButton,
+            pressed && styles.pressed,
+            (isGenerating || Boolean(busyAction)) && styles.disabledOpacity,
+          ]}
         >
           <Text style={styles.backText}>‹ Back</Text>
         </Pressable>
@@ -455,10 +565,54 @@ export default function PdfReportScreen({ navigation }) {
           Generate a professionally formatted PDF asset register with photos, serial numbers, values, and suggested insurance coverage.
         </Text>
 
+        {error ? (
+          <FeedbackBanner
+            type="error"
+            title={loadErrorKind ? "Couldn't load your inventory" : 'Inventory storage error'}
+            message={error}
+            actionLabel="Retry"
+            onAction={handleRetryAssets}
+            actionLoading={isRetryingAssets}
+            onDismiss={loadErrorKind ? undefined : clearError}
+          />
+        ) : null}
+
         {/* 1. Scope & options */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>1. Choose Assets for PDF</Text>
 
+          {isLoading ? (
+            <EmptyState
+              compact
+              loading
+              loadingLabel="Loading your inventory…"
+              title="Loading assets"
+              message="Fetching your saved items so we can include them in your report."
+            />
+          ) : loadErrorKind ? (
+            <EmptyState
+              compact
+              icon="⚠️"
+              title="Inventory unavailable"
+              message={
+                error ||
+                'We could not read your saved inventory from storage. Tap Retry to load it again before generating a report.'
+              }
+              actionTitle="Retry Loading"
+              onAction={handleRetryAssets}
+              actionLoading={isRetryingAssets}
+            />
+          ) : validAssets.length === 0 ? (
+            <EmptyState
+              compact
+              icon="🏡"
+              title="No assets registered yet"
+              message="Add at least one household item to your inventory before exporting a PDF report."
+              actionTitle="Add Your First Asset"
+              onAction={openAddAsset}
+            />
+          ) : (
+          <>
           <View style={styles.scopeRow}>
             <Pressable
               onPress={() => setScopeMode('all')}
@@ -528,18 +682,20 @@ export default function PdfReportScreen({ navigation }) {
               </View>
 
               {visiblePickerAssets.length === 0 ? (
-                <Text style={styles.emptyHint}>
-                  {isLoading ? 'Loading assets…' : 'No assets in this category.'}
-                </Text>
+                <Text style={styles.emptyHint}>No assets in this category.</Text>
               ) : (
                 visiblePickerAssets.map((item) => {
                   const checked = selectedIdSet.has(String(item.id));
+                  const itemName = String(item.assetName || 'Unnamed asset');
+                  const itemCategory = String(item.category || 'Uncategorized');
+                  const itemSerial = item.serialNumber ? String(item.serialNumber) : 'N/A';
                   return (
                     <Pressable
                       key={String(item.id)}
                       onPress={() => toggleAsset(item.id)}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked }}
+                      accessibilityLabel={`Include ${itemName} in PDF`}
                       style={({ pressed }) => [
                         styles.pickerRow,
                         checked && styles.pickerRowChecked,
@@ -551,10 +707,10 @@ export default function PdfReportScreen({ navigation }) {
                       </View>
                       <View style={styles.pickerInfo}>
                         <Text style={styles.pickerName} numberOfLines={1}>
-                          {item.assetName}
+                          {itemName}
                         </Text>
                         <Text style={styles.pickerMeta} numberOfLines={1}>
-                          {item.category} • S/N: {item.serialNumber || 'N/A'}
+                          {itemCategory} • S/N: {itemSerial}
                         </Text>
                       </View>
                     </Pressable>
@@ -564,29 +720,23 @@ export default function PdfReportScreen({ navigation }) {
             </View>
           ) : (
             <Text style={styles.helperText}>
-              {assets.length === 0
-                ? isLoading
-                  ? 'Loading your assets…'
-                  : 'Your inventory is currently empty. Add assets first to generate a PDF.'
-                : `All ${assets.length} assets from your inventory will be included.`}
+              {`All ${validAssets.length} assets from your inventory will be included.`}
             </Text>
           )}
-
-          {assets.length === 0 && !isLoading ? (
-            <AppButton
-              title="Add an Asset"
-              variant="secondary"
-              onPress={() => navigation.navigate('AddAsset')}
-              style={styles.addAssetBtn}
-            />
-          ) : null}
+          </>
+          )}
 
           {/* Include photos switch-row */}
           <Pressable
-            onPress={() => setIncludePhotos((prev) => !prev)}
+            onPress={() => !isGenerating && setIncludePhotos((prev) => !prev)}
+            disabled={isGenerating}
             accessibilityRole="switch"
-            accessibilityState={{ checked: includePhotos }}
-            style={({ pressed }) => [styles.optionToggleRow, pressed && styles.pressed]}
+            accessibilityState={{ checked: includePhotos, disabled: isGenerating }}
+            style={({ pressed }) => [
+              styles.optionToggleRow,
+              pressed && styles.pressed,
+              isGenerating && styles.disabledOpacity,
+            ]}
           >
             <View style={styles.optionToggleText}>
               <Text style={styles.optionToggleTitle}>Include asset photographs</Text>
@@ -610,11 +760,17 @@ export default function PdfReportScreen({ navigation }) {
                 return (
                   <Pressable
                     key={preset}
-                    onPress={() => setCoverageRate(preset)}
+                    onPress={() => {
+                      if (!isGenerating) setCoverageRate(preset);
+                    }}
+                    disabled={isGenerating}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active, disabled: isGenerating }}
                     style={({ pressed }) => [
                       styles.coverageChip,
                       active && styles.coverageChipActive,
                       pressed && styles.pressed,
+                      isGenerating && styles.disabledOpacity,
                     ]}
                   >
                     <Text
@@ -639,17 +795,37 @@ export default function PdfReportScreen({ navigation }) {
           ) : null}
 
           <AppButton
-            title={isGenerating ? 'Generating PDF…' : generated ? 'Regenerate PDF' : 'Generate PDF Report'}
+            title={generated ? 'Regenerate PDF' : 'Generate PDF Report'}
             onPress={handleGenerate}
-            disabled={isGenerating || selectedAssets.length === 0}
+            loading={isGenerating}
+            loadingTitle="Generating PDF…"
+            disabled={
+              isGenerating ||
+              Boolean(busyAction) ||
+              selectedAssets.length === 0 ||
+              isLoading ||
+              Boolean(loadErrorKind)
+            }
             accessibilityLabel="Generate PDF report"
           />
         </View>
 
+        {errorMessage ? (
+          <FeedbackBanner
+            type="error"
+            title="Action could not be completed"
+            message={errorMessage}
+            onDismiss={() => setErrorMessage('')}
+          />
+        ) : null}
+
         {statusMessage ? (
-          <View style={styles.statusBanner} accessibilityRole="text">
-            <Text style={styles.statusText}>{statusMessage}</Text>
-          </View>
+          <FeedbackBanner
+            type="success"
+            title="Success"
+            message={statusMessage}
+            onDismiss={() => setStatusMessage('')}
+          />
         ) : null}
 
         {/* 2. Generated PDF actions */}
@@ -686,20 +862,29 @@ export default function PdfReportScreen({ navigation }) {
                 <AppButton
                   title="Open Printable Preview"
                   onPress={handlePreviewGenerated}
-                  disabled={Boolean(busyAction)}
+                  loading={busyAction === 'preview'}
+                  loadingTitle="Opening preview…"
+                  disabled={Boolean(busyAction) || isGenerating}
                 />
                 <View style={styles.buttonSpacing}>
                   <AppButton
                     title="Print / Save as PDF"
                     variant="secondary"
                     onPress={handleWebPrint}
-                    disabled={Boolean(busyAction)}
+                    loading={busyAction === 'web-print'}
+                    loadingTitle="Opening print dialog…"
+                    disabled={Boolean(busyAction) || isGenerating}
                   />
                 </View>
                 <Pressable
                   onPress={handleWebDownloadHtml}
+                  disabled={Boolean(busyAction) || isGenerating}
                   accessibilityRole="button"
-                  style={({ pressed }) => [styles.textActionButton, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.textActionButton,
+                    pressed && styles.pressed,
+                    (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                  ]}
                 >
                   <Text style={styles.textActionLink}>Download HTML copy of report</Text>
                 </Pressable>
@@ -707,32 +892,36 @@ export default function PdfReportScreen({ navigation }) {
             ) : (
               <>
                 <AppButton
-                  title={busyAction === 'preview' ? 'Opening preview…' : 'Preview PDF'}
+                  title="Preview PDF"
                   onPress={handlePreviewGenerated}
-                  disabled={Boolean(busyAction)}
+                  loading={busyAction === 'preview'}
+                  loadingTitle="Opening preview…"
+                  disabled={Boolean(busyAction) || isGenerating}
                   accessibilityLabel="Preview generated PDF file"
                 />
                 <View style={styles.buttonSpacing}>
                   <AppButton
                     title={
-                      busyAction === 'save-library'
-                        ? 'Saving…'
-                        : generated.isSavedToLibrary
-                          ? 'Saved to Library ✓ (Save again)'
-                          : 'Save PDF to My Library'
+                      generated.isSavedToLibrary
+                        ? 'Saved to Library ✓ (Save again)'
+                        : 'Save PDF to My Library'
                     }
                     variant="secondary"
                     onPress={handleSaveToLibrary}
-                    disabled={Boolean(busyAction)}
+                    loading={busyAction === 'save-library'}
+                    loadingTitle="Saving…"
+                    disabled={Boolean(busyAction) || isGenerating}
                     accessibilityLabel="Save PDF to device library"
                   />
                 </View>
                 <View style={styles.buttonSpacing}>
                   <AppButton
-                    title={busyAction.startsWith('share-') ? 'Opening share menu…' : 'Share PDF'}
+                    title="Share PDF"
                     variant="secondary"
                     onPress={() => handleShare(generated.uri)}
-                    disabled={Boolean(busyAction)}
+                    loading={busyAction === `share-${generated.uri}`}
+                    loadingTitle="Opening share menu…"
+                    disabled={Boolean(busyAction) || isGenerating}
                     accessibilityLabel="Share generated PDF file"
                   />
                 </View>
@@ -740,8 +929,12 @@ export default function PdfReportScreen({ navigation }) {
                 <View style={styles.secondaryLinksRow}>
                   <Pressable
                     onPress={() => handleSaveExternal(generated.uri)}
-                    disabled={Boolean(busyAction)}
-                    style={({ pressed }) => [styles.secondaryLinkBtn, pressed && styles.pressed]}
+                    disabled={Boolean(busyAction) || isGenerating}
+                    style={({ pressed }) => [
+                      styles.secondaryLinkBtn,
+                      pressed && styles.pressed,
+                      (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                    ]}
                   >
                     <Text style={styles.secondaryLinkText}>
                       {Platform.OS === 'android' ? 'Save to folder…' : 'Save to Files…'}
@@ -749,8 +942,12 @@ export default function PdfReportScreen({ navigation }) {
                   </Pressable>
                   <Pressable
                     onPress={() => handlePrint(generated.uri)}
-                    disabled={Boolean(busyAction)}
-                    style={({ pressed }) => [styles.secondaryLinkBtn, pressed && styles.pressed]}
+                    disabled={Boolean(busyAction) || isGenerating}
+                    style={({ pressed }) => [
+                      styles.secondaryLinkBtn,
+                      pressed && styles.pressed,
+                      (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                    ]}
                   >
                     <Text style={styles.secondaryLinkText}>Print PDF</Text>
                   </Pressable>
@@ -801,12 +998,26 @@ export default function PdfReportScreen({ navigation }) {
               Copies saved on this device stay here so you can preview or share them again later.
             </Text>
 
-            {savedListError ? <Text style={styles.errorText}>{savedListError}</Text> : null}
-
-            {savedPdfs.length === 0 ? (
-              <Text style={styles.emptyHint}>
-                No saved PDFs yet. Generate a PDF above and tap &quot;Save PDF to My Library&quot;.
-              </Text>
+            {isLibraryLoading ? (
+              <View style={styles.libraryLoadingRow}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={styles.libraryLoadingText}>Loading your saved PDFs…</Text>
+              </View>
+            ) : savedListError ? (
+              <FeedbackBanner
+                type="error"
+                message={savedListError}
+                actionLabel="Retry"
+                onAction={() => setSavedPdfsVersion((version) => version + 1)}
+                onDismiss={() => setSavedListError('')}
+              />
+            ) : savedPdfs.length === 0 ? (
+              <EmptyState
+                compact
+                icon="📄"
+                title="No saved PDFs yet"
+                message='Generate a PDF above and tap "Save PDF to My Library" to keep a copy here on your device.'
+              />
             ) : (
               savedPdfs.map((item) => (
                 <View key={item.uri} style={styles.savedItemCard}>
@@ -814,7 +1025,7 @@ export default function PdfReportScreen({ navigation }) {
                     <Text style={styles.savedFileIcon}>📄</Text>
                     <View style={styles.savedFileInfo}>
                       <Text style={styles.savedFileName} numberOfLines={2}>
-                        {item.fileName}
+                        {String(item.fileName || 'PDF report')}
                       </Text>
                       <Text style={styles.savedFileMeta}>
                         {[
@@ -832,30 +1043,46 @@ export default function PdfReportScreen({ navigation }) {
                         runAction(`preview-${item.uri}`, async () => {
                           try {
                             await previewPdfFile(item.uri);
+                            if (mountedRef.current) {
+                              setStatusMessage('PDF preview opened.');
+                            }
                           } catch {
-                            Alert.alert(
-                              'Preview unavailable',
-                              'No PDF viewer app was found on this device. You can open it with another app via Share.',
-                            );
+                            if (mountedRef.current) {
+                              setErrorMessage(
+                                'No PDF viewer app was found on this device. Open it with another app via Share.',
+                              );
+                            }
                           }
                         })
                       }
-                      disabled={Boolean(busyAction)}
-                      style={({ pressed }) => [styles.savedActionBtn, pressed && styles.pressed]}
+                      disabled={Boolean(busyAction) || isGenerating}
+                      style={({ pressed }) => [
+                        styles.savedActionBtn,
+                        pressed && styles.pressed,
+                        (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                      ]}
                     >
                       <Text style={styles.savedActionText}>Preview</Text>
                     </Pressable>
                     <Pressable
                       onPress={() => handleShare(item.uri)}
-                      disabled={Boolean(busyAction)}
-                      style={({ pressed }) => [styles.savedActionBtn, pressed && styles.pressed]}
+                      disabled={Boolean(busyAction) || isGenerating}
+                      style={({ pressed }) => [
+                        styles.savedActionBtn,
+                        pressed && styles.pressed,
+                        (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                      ]}
                     >
                       <Text style={styles.savedActionText}>Share</Text>
                     </Pressable>
                     <Pressable
                       onPress={() => handleSaveExternal(item.uri)}
-                      disabled={Boolean(busyAction)}
-                      style={({ pressed }) => [styles.savedActionBtn, pressed && styles.pressed]}
+                      disabled={Boolean(busyAction) || isGenerating}
+                      style={({ pressed }) => [
+                        styles.savedActionBtn,
+                        pressed && styles.pressed,
+                        (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                      ]}
                     >
                       <Text style={styles.savedActionText}>
                         {Platform.OS === 'android' ? 'To folder' : 'To Files'}
@@ -863,8 +1090,12 @@ export default function PdfReportScreen({ navigation }) {
                     </Pressable>
                     <Pressable
                       onPress={() => handleDeleteSaved(item)}
-                      disabled={Boolean(busyAction)}
-                      style={({ pressed }) => [styles.savedActionBtn, pressed && styles.pressed]}
+                      disabled={Boolean(busyAction) || isGenerating}
+                      style={({ pressed }) => [
+                        styles.savedActionBtn,
+                        pressed && styles.pressed,
+                        (Boolean(busyAction) || isGenerating) && styles.disabledOpacity,
+                      ]}
                     >
                       <Text style={styles.savedDeleteText}>Delete</Text>
                     </Pressable>
@@ -882,7 +1113,7 @@ export default function PdfReportScreen({ navigation }) {
 function SummaryLine({ label, value, bold = false, highlight = false, isLast = false }) {
   return (
     <View style={[styles.summaryLine, isLast && styles.summaryLineLast]}>
-      <Text style={styles.summaryLineLabel}>{label}</Text>
+      <Text style={styles.summaryLineLabel}>{asSafeString(label)}</Text>
       <Text
         style={[
           styles.summaryLineValue,
@@ -890,7 +1121,7 @@ function SummaryLine({ label, value, bold = false, highlight = false, isLast = f
           highlight && styles.summaryLineValueHighlight,
         ]}
       >
-        {value || 'Not recorded'}
+        {asSafeString(value).trim() || 'Not recorded'}
       </Text>
     </View>
   );
@@ -1557,6 +1788,20 @@ const styles = StyleSheet.create({
     fontSize: fontSizes.xs,
     color: colors.danger,
     marginBottom: spacing.sm,
+  },
+  disabledOpacity: {
+    opacity: 0.5,
+  },
+  libraryLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.lg,
+  },
+  libraryLoadingText: {
+    fontSize: fontSizes.xs,
+    color: colors.mutedText,
+    marginLeft: spacing.sm,
   },
   pressed: {
     opacity: 0.75,

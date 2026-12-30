@@ -1,7 +1,9 @@
-import React from 'react';
-import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
+import React, { useRef } from 'react';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
+import AssetImage from './AssetImage';
 import { calculateEstimatedValue } from '../utils/depreciation';
+import { formatCurrency } from '../utils/formatting';
 
 const CATEGORY_COLORS = {
   Furniture: { backgroundColor: '#F3EBDD', textColor: '#8A5A2B' },
@@ -16,15 +18,6 @@ const toAmount = (value) => {
   if (value === null || value === undefined || value === '') return null;
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : null;
-};
-
-const formatCurrency = (value) => {
-  const amount = toAmount(value);
-  if (amount === null) return '—';
-  const fixed = amount.toFixed(2);
-  const [whole, decimals] = fixed.split('.');
-  const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `$${withCommas}.${decimals}`;
 };
 
 const getCategoryColor = (category) => CATEGORY_COLORS[category] || DEFAULT_CATEGORY_COLOR;
@@ -50,6 +43,7 @@ const getEstimatedCurrentValue = (asset, depreciationConfig) => {
 };
 
 export default function AssetCard({ asset, onViewDetails, style, depreciationConfig }) {
+  const lastTapRef = useRef(0);
   if (!asset) return null;
 
   const category = asset.category || 'Uncategorized';
@@ -57,25 +51,27 @@ export default function AssetCard({ asset, onViewDetails, style, depreciationCon
   const imageUri = asset.imageUri || asset.image;
   const estimatedCurrentValue = getEstimatedCurrentValue(asset, depreciationConfig);
 
+  const handleDetailsPress = () => {
+    if (!onViewDetails) return;
+    const now = Date.now();
+    if (now - lastTapRef.current < 700) return;
+    lastTapRef.current = now;
+    onViewDetails();
+  };
+
   return (
     <View style={[styles.card, style]}>
       <View style={styles.imageWrap}>
-        {imageUri ? (
-          <Image
-            source={{ uri: imageUri }}
-            style={styles.image}
-            resizeMode="cover"
-            accessibilityLabel={`${asset.assetName || 'Asset'} image`}
-          />
-        ) : (
-          <View style={styles.imagePlaceholder}>
-            <Text style={styles.placeholderIcon}>🏠</Text>
-            <Text style={styles.placeholderText}>No image</Text>
-          </View>
-        )}
+        <AssetImage
+          uri={imageUri}
+          style={styles.image}
+          placeholderText="No photo"
+          accessibilityLabel={`${asset.assetName || 'Asset'} image`}
+        />
 
         <View
           style={[styles.categoryBadge, { backgroundColor: categoryColor.backgroundColor }]}
+          pointerEvents="none"
         >
           <Text style={[styles.categoryBadgeText, { color: categoryColor.textColor }]}>
             {category}
@@ -110,7 +106,7 @@ export default function AssetCard({ asset, onViewDetails, style, depreciationCon
 
         {onViewDetails ? (
           <Pressable
-            onPress={onViewDetails}
+            onPress={handleDetailsPress}
             accessibilityRole="button"
             accessibilityLabel={`View details for ${asset.assetName || 'asset'}`}
             style={({ pressed }) => [styles.detailsButton, pressed && styles.detailsButtonPressed]}
@@ -141,23 +137,6 @@ const styles = StyleSheet.create({
   image: {
     width: '100%',
     height: 180,
-    backgroundColor: '#EDF2EF',
-  },
-  imagePlaceholder: {
-    width: '100%',
-    height: 180,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.primaryLight,
-  },
-  placeholderIcon: {
-    fontSize: 28,
-    marginBottom: spacing.xs,
-  },
-  placeholderText: {
-    fontSize: fontSizes.sm,
-    color: colors.mutedText,
-    fontWeight: fontWeights.medium,
   },
   categoryBadge: {
     position: 'absolute',

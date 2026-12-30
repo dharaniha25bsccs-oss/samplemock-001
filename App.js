@@ -9,13 +9,19 @@ import AppStack from './src/navigation/AppStack';
 import LoadingScreen from './src/screens/LoadingScreen';
 
 function RootNavigator() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
 
   if (isLoading) {
     return <LoadingScreen />;
   }
 
-  return isAuthenticated ? <AppStack /> : <AuthStack />;
+  // Key the entire navigator tree by account id so no navigation stack, route
+  // params, or screen-local state can ever carry over between accounts.
+  if (isAuthenticated && user?.id) {
+    return <AppStack key={`app-${user.id}`} />;
+  }
+
+  return <AuthStack key="auth-guest" />;
 }
 
 export default function App() {

@@ -201,9 +201,20 @@ export async function generatePdfFileFromHtml(html) {
   };
 }
 
-const getReportsDirectory = () => {
-  const dir = new Directory(Paths.document, SAVED_REPORTS_FOLDER);
-  dir.create({ intermediates: true, idempotent: true });
+// Each account's saved PDFs live in their own subdirectory so one user can never
+// see, open, share, or delete another user's saved reports on a shared device.
+const getUserReportsFolderName = (userId) => {
+  if (!userId || typeof userId !== 'string') return null;
+  return encodeURIComponent(userId).replace(/%/g, '_');
+};
+
+const getReportsDirectory = (userId, createIfMissing = true) => {
+  const rootDir = new Directory(Paths.document, SAVED_REPORTS_FOLDER);
+  const folderName = getUserReportsFolderName(userId);
+  const dir = folderName ? new Directory(rootDir, folderName) : rootDir;
+  if (createIfMissing) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
   return dir;
 };
 
@@ -216,11 +227,14 @@ const toSavedPdfMeta = (file) => ({
 });
 
 /**
- * Saves (or overwrites) a generated PDF into the app's persistent Reports library.
+ * Saves (or overwrites) a generated PDF into the current user's Reports library.
  */
-export async function savePdfToLibrary(pdfUri, preferredFileName) {
+export async function savePdfToLibrary(pdfUri, preferredFileName, userId) {
   requireNativeFileSystem();
-  const dir = getReportsDirectory();
+  if (!getUserReportsFolderName(userId)) {
+    throw new Error('Please log in again before saving a PDF to your library.');
+  }
+  const dir = getReportsDirectory(userId, true);
   const source = new File(pdfUri);
   const targetName =
     preferredFileName && preferredFileName.toLowerCase().endsWith('.pdf')
@@ -232,11 +246,12 @@ export async function savePdfToLibrary(pdfUri, preferredFileName) {
 }
 
 /**
- * Lists PDF reports previously saved into the app's persistent Reports library.
+ * Lists PDF reports previously saved into the current user's Reports library.
  */
-export function listSavedLibraryPdfs() {
+export function listSavedLibraryPdfs(userId) {
   requireNativeFileSystem();
-  const dir = new Directory(Paths.document, SAVED_REPORTS_FOLDER);
+  if (!getUserReportsFolderName(userId)) return [];
+  const dir = getReportsDirectory(userId, false);
   if (!dir.exists) return [];
 
   return dir
@@ -252,8 +267,13 @@ export function listSavedLibraryPdfs() {
     });
 }
 
-export function deleteLibraryPdf(pdfUri) {
+export function deleteLibraryPdf(pdfUri, userId) {
   requireNativeFileSystem();
+  // Only ever delete inside the active user's own saved-reports folder.
+  const dir = getReportsDirectory(userId, false);
+  if (!getUserReportsFolderName(userId) || !dir.exists) return;
+  const dirUri = dir.uri.endsWith('/') ? dir.uri : `${dir.uri}/`;
+  if (typeof pdfUri !== 'string' || !pdfUri.startsWith(dirUri)) return;
   const file = new File(pdfUri);
   if (file.exists) {
     file.delete();
