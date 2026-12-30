@@ -137,6 +137,18 @@ export default function ReportsScreen({ navigation, route }) {
           Compare furniture, jewellery, electronics, and appliances by count, purchase value, and estimated replacement value.
         </Text>
 
+        <View style={styles.generatorBanner}>
+          <Text style={styles.generatorTitle}>Need an insurance or theft report?</Text>
+          <Text style={styles.generatorText}>
+            Generate a ready-made asset register with photographs, serial numbers, and estimated values for specific items. Nothing is submitted automatically.
+          </Text>
+          <AppButton
+            title="Create Insurance / Theft Report"
+            onPress={() => navigation.navigate('Report')}
+            accessibilityLabel="Create an insurance claim or theft report asset register"
+          />
+        </View>
+
         {/* Category-based filtering */}
         <View style={styles.filterSection}>
           <Text style={styles.filterLabel}>Filter by category</Text>
@@ -435,6 +447,27 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   subtitle: {
+    fontSize: fontSizes.sm,
+    lineHeight: 20,
+    color: colors.mutedText,
+    marginBottom: spacing.md,
+  },
+  generatorBanner: {
+    backgroundColor: colors.card,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    borderWidth: 1.5,
+    borderColor: '#BFE0CF',
+    marginBottom: spacing.lg,
+    ...shadows.sm,
+  },
+  generatorTitle: {
+    fontSize: fontSizes.lg,
+    fontWeight: fontWeights.semibold,
+    color: colors.primary,
+    marginBottom: spacing.xs,
+  },
+  generatorText: {
     fontSize: fontSizes.sm,
     lineHeight: 20,
     color: colors.mutedText,

@@ -6,6 +6,7 @@ import MyAssetsScreen from '../screens/MyAssetsScreen';
 import AddAssetScreen from '../screens/AddAssetScreen';
 import AssetDetailsScreen from '../screens/AssetDetailsScreen';
 import ReportsScreen from '../screens/ReportsScreen';
+import ReportScreen from '../screens/ReportScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 
 const Stack = createNativeStackNavigator();
@@ -23,6 +24,7 @@ export default function AppStack() {
       <Stack.Screen name="AddAsset" component={AddAssetScreen} />
       <Stack.Screen name="AssetDetails" component={AssetDetailsScreen} />
       <Stack.Screen name="Reports" component={ReportsScreen} />
+      <Stack.Screen name="Report" component={ReportScreen} />
       <Stack.Screen name="Profile" component={ProfileScreen} />
     </Stack.Navigator>
   );
