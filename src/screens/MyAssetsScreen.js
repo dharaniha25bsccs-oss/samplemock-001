@@ -16,11 +16,24 @@ import { useDepreciationSettings } from '../context/DepreciationSettingsContext'
 
 const CATEGORIES = ['All', 'Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 
-export default function MyAssetsScreen({ navigation }) {
+export default function MyAssetsScreen({ navigation, route }) {
+  const paramCategory = route?.params?.category;
+  const initialCategory = CATEGORIES.includes(paramCategory) ? paramCategory : 'All';
+
+  return (
+    <MyAssetsContent
+      key={initialCategory}
+      navigation={navigation}
+      initialCategory={initialCategory}
+    />
+  );
+}
+
+function MyAssetsContent({ navigation, initialCategory = 'All' }) {
   const { assets, isLoading, error, refreshAssets, clearError } = useAsset();
   const { depreciationRates } = useDepreciationSettings();
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [selectedCategory, setSelectedCategory] = useState(initialCategory);
 
   const filteredAssets = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();

@@ -4,16 +4,19 @@ import {
   ScrollView,
   View,
   Text,
+  Pressable,
   StyleSheet,
   StatusBar,
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
 import DepreciationAssumptionsCard from '../components/DepreciationAssumptionsCard';
+import { StackedCategoryBar, ProgressIndicator } from '../components/CategoryCharts';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
 import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 import { calculateDepreciationBreakdown, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
+import { calculateCategorySummaries } from '../utils/categorySummary';
 
 const toAmount = (value) => {
   const numeric = Number(value);
@@ -65,6 +68,11 @@ export default function DashboardScreen({ navigation }) {
   );
   const suggestedInsuranceCoverage = totalReplacementValue * coverageRate;
   const coveragePercentLabel = formatPercent(coverageRate);
+
+  const categorySummaryData = calculateCategorySummaries(assets, {
+    config: depreciationRates,
+  });
+  const categorySummaries = categorySummaryData.summaries;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -132,6 +140,62 @@ export default function DashboardScreen({ navigation }) {
               {formatCurrency(suggestedInsuranceCoverage)}
             </Text>
           </View>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardTitleRow}>
+            <Text style={styles.sectionTitleCompact}>Category Summary</Text>
+            <Pressable
+              onPress={() => navigation.navigate('Reports')}
+              accessibilityRole="button"
+              accessibilityLabel="Open category summary report"
+              style={({ pressed }) => [pressed && styles.pressed]}
+            >
+              <Text style={styles.viewAllLink}>Full report ›</Text>
+            </Pressable>
+          </View>
+
+          <StackedCategoryBar summaries={categorySummaries} metric="replacement" height={16} />
+
+          <View style={styles.categoryPreviewList}>
+            {categorySummaries
+              .filter((entry) => ['Furniture', 'Jewellery', 'Electronics', 'Appliances'].includes(entry.category))
+              .map((entry) => (
+                <Pressable
+                  key={entry.category}
+                  onPress={() => navigation.navigate('MyAssets', { category: entry.category })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View ${entry.category} assets, ${entry.count} items`}
+                  style={({ pressed }) => [
+                    styles.categoryPreviewRow,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.categoryPreviewInfo}>
+                    <View style={[styles.categoryDot, { backgroundColor: entry.color }]} />
+                    <Text style={styles.categoryPreviewName}>{entry.category}</Text>
+                    <Text style={styles.categoryPreviewCount}>({entry.count})</Text>
+                  </View>
+                  <View style={styles.categoryPreviewRight}>
+                    <Text style={styles.categoryPreviewValue}>
+                      {formatCurrency(entry.totalReplacementValue)}
+                    </Text>
+                    <Text style={styles.categoryPreviewChevron}>›</Text>
+                  </View>
+                  <View style={styles.categoryProgressFull}>
+                    <ProgressIndicator
+                      ratio={entry.replacementShare}
+                      color={entry.color}
+                      trackColor={entry.backgroundColor}
+                      height={6}
+                    />
+                  </View>
+                </Pressable>
+              ))}
+          </View>
+          <Text style={styles.categoryPreviewHint}>
+            Tap a category to view its filtered assets, or open Reports for purchase vs replacement charts.
+          </Text>
         </View>
 
         <View style={styles.card}>
@@ -298,6 +362,78 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.semibold,
     color: colors.text,
     marginBottom: spacing.md,
+  },
+  cardTitleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  sectionTitleCompact: {
+    fontSize: fontSizes.lg,
+    fontWeight: fontWeights.semibold,
+    color: colors.text,
+  },
+  viewAllLink: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.primary,
+  },
+  categoryPreviewList: {
+    marginTop: spacing.md,
+  },
+  categoryPreviewRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.xs,
+  },
+  categoryPreviewInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  categoryDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginRight: spacing.xs,
+  },
+  categoryPreviewName: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.medium,
+    color: colors.text,
+  },
+  categoryPreviewCount: {
+    fontSize: fontSizes.sm,
+    color: colors.mutedText,
+    marginLeft: 4,
+  },
+  categoryPreviewRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  categoryPreviewValue: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.text,
+  },
+  categoryPreviewChevron: {
+    fontSize: fontSizes.lg,
+    color: colors.mutedText,
+    marginLeft: spacing.xs,
+  },
+  categoryProgressFull: {
+    width: '100%',
+  },
+  categoryPreviewHint: {
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
+    marginTop: spacing.sm,
+  },
+  pressed: {
+    opacity: 0.7,
   },
   summaryRow: {
     flexDirection: 'row',
