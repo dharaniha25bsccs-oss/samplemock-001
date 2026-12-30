@@ -12,11 +12,13 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AssetCard from '../components/AssetCard';
 import { useAsset } from '../context/AssetContext';
+import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
 
 const CATEGORIES = ['All', 'Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 
 export default function MyAssetsScreen({ navigation }) {
   const { assets, isLoading, error, refreshAssets, clearError } = useAsset();
+  const { depreciationRates } = useDepreciationSettings();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
 
@@ -50,6 +52,7 @@ export default function MyAssetsScreen({ navigation }) {
     <AssetCard
       asset={item}
       onViewDetails={() => handleViewDetails(item)}
+      depreciationConfig={depreciationRates}
       style={styles.assetCard}
     />
   );

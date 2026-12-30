@@ -12,8 +12,10 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import DepreciationAssumptionsCard from '../components/DepreciationAssumptionsCard';
 import { useAsset } from '../context/AssetContext';
-import { calculateEstimatedValue, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
+import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
+import { calculateDepreciationBreakdown, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
 
 const CATEGORY_COLORS = {
   Furniture: { backgroundColor: '#F3EBDD', textColor: '#8A5A2B' },
@@ -65,6 +67,7 @@ function DetailRow({ label, value, isLast = false }) {
 
 export default function AssetDetailsScreen({ navigation, route }) {
   const { getAssetById, isLoading, deleteAsset } = useAsset();
+  const { depreciationRates } = useDepreciationSettings();
   const assetId = route?.params?.assetId || route?.params?.asset?.id;
   const asset = assetId ? getAssetById(assetId) : null;
 
@@ -147,6 +150,8 @@ export default function AssetDetailsScreen({ navigation, route }) {
 
   const category = asset.category || 'Uncategorized';
   const categoryColor = CATEGORY_COLORS[category] || DEFAULT_CATEGORY_COLOR;
+  const valuation = calculateDepreciationBreakdown(asset, { config: depreciationRates });
+  const formatPercentValue = (fraction) => `${Math.round(fraction * 1000) / 10}%`;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -201,14 +206,57 @@ export default function AssetDetailsScreen({ navigation, route }) {
           <DetailRow label="Serial number" value={asset.serialNumber} />
           <DetailRow label="Purchase price" value={formatCurrency(asset.purchasePrice)} />
           <DetailRow label="Purchase date" value={formatDate(asset.purchaseDate)} />
-          <DetailRow label="Condition" value={asset.condition} />
+          <DetailRow label="Condition" value={asset.condition} isLast />
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Valuation &amp; Depreciation</Text>
+          <DetailRow
+            label="Original purchase value"
+            value={formatCurrency(valuation.originalPurchasePrice)}
+          />
           <DetailRow
             label="Estimated current value"
-            value={formatCurrency(calculateEstimatedValue(asset))}
+            value={formatCurrency(valuation.estimatedCurrentValue)}
+          />
+          <DetailRow
+            label="Estimated replacement value"
+            value={formatCurrency(valuation.estimatedCurrentReplacementValue)}
+          />
+          <DetailRow label="Asset age" value={`${valuation.ageInYears.toFixed(1)} years`} />
+          <DetailRow
+            label="Annual depreciation rate"
+            value={formatPercentValue(valuation.annualDepreciationRate)}
+          />
+          <DetailRow
+            label="Maximum depreciation limit"
+            value={formatPercentValue(valuation.maxDepreciationLimit)}
+          />
+          <DetailRow
+            label="Value depreciated so far"
+            value={`−${formatCurrency(valuation.depreciationAmount)}`}
             isLast
           />
+
+          <View style={styles.formulaBox}>
+            <Text style={styles.formulaTitle}>How this estimate is calculated</Text>
+            <Text style={styles.formulaText}>
+              Purchase price × (1 − min(Annual rate × Age in years, Max depreciation limit))
+            </Text>
+            <Text style={styles.formulaSubstitution}>
+              {formatCurrency(valuation.originalPurchasePrice)} × (1 − min(
+              {formatPercentValue(valuation.annualDepreciationRate)} ×{' '}
+              {valuation.ageInYears.toFixed(1)} yrs,{' '}
+              {formatPercentValue(valuation.maxDepreciationLimit)})) ={' '}
+              {formatCurrency(valuation.estimatedValue)}
+            </Text>
+            <Text style={styles.formulaNote}>
+              Depreciation grows with age until it reaches the maximum depreciation limit, and estimated value never drops below $0.00. This estimated replacement value contributes to the total replacement value and suggested insurance coverage on the Dashboard.
+            </Text>
+          </View>
+
+          <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
         </View>
-        <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Description</Text>
@@ -238,6 +286,8 @@ export default function AssetDetailsScreen({ navigation, route }) {
             />
           </View>
         </View>
+
+        <DepreciationAssumptionsCard showCoverageControl={false} />
       </ScrollView>
     </SafeAreaView>
   );
@@ -389,13 +439,43 @@ const styles = StyleSheet.create({
     flex: 1.4,
     textAlign: 'right',
   },
+  formulaBox: {
+    backgroundColor: colors.background,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginTop: spacing.md,
+  },
+  formulaTitle: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.text,
+    marginBottom: spacing.xs,
+  },
+  formulaText: {
+    fontSize: fontSizes.sm,
+    lineHeight: 20,
+    color: colors.primary,
+    fontWeight: fontWeights.medium,
+    marginBottom: spacing.xs,
+  },
+  formulaSubstitution: {
+    fontSize: fontSizes.xs,
+    lineHeight: 19,
+    color: colors.text,
+    marginBottom: spacing.sm,
+  },
+  formulaNote: {
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
+  },
   disclaimerText: {
     fontSize: fontSizes.xs,
     lineHeight: 18,
     color: colors.mutedText,
-    marginTop: -spacing.xs,
-    marginBottom: spacing.lg,
-    paddingHorizontal: spacing.xs,
+    marginTop: spacing.md,
   },
   descriptionText: {
     fontSize: fontSizes.md,
@@ -405,6 +485,7 @@ const styles = StyleSheet.create({
   actionsRow: {
     flexDirection: 'row',
     marginTop: spacing.sm,
+    marginBottom: spacing.lg,
   },
   actionButtonWrap: {
     flex: 1,

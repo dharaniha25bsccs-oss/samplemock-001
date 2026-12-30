@@ -29,7 +29,7 @@ const formatCurrency = (value) => {
 
 const getCategoryColor = (category) => CATEGORY_COLORS[category] || DEFAULT_CATEGORY_COLOR;
 
-const getEstimatedCurrentValue = (asset) => {
+const getEstimatedCurrentValue = (asset, depreciationConfig) => {
   if (!asset) return null;
   const candidates = [
     asset.estimatedCurrentValue,
@@ -43,16 +43,19 @@ const getEstimatedCurrentValue = (asset) => {
     if (amount !== null) return amount;
   }
   if (toAmount(asset.purchasePrice) === null) return null;
-  return calculateEstimatedValue(asset);
+  return calculateEstimatedValue(
+    asset,
+    depreciationConfig ? { config: depreciationConfig } : {},
+  );
 };
 
-export default function AssetCard({ asset, onViewDetails, style }) {
+export default function AssetCard({ asset, onViewDetails, style, depreciationConfig }) {
   if (!asset) return null;
 
   const category = asset.category || 'Uncategorized';
   const categoryColor = getCategoryColor(category);
   const imageUri = asset.imageUri || asset.image;
-  const estimatedCurrentValue = getEstimatedCurrentValue(asset);
+  const estimatedCurrentValue = getEstimatedCurrentValue(asset, depreciationConfig);
 
   return (
     <View style={[styles.card, style]}>

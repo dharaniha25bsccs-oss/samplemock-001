@@ -9,24 +9,15 @@ import {
 } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
+import DepreciationAssumptionsCard from '../components/DepreciationAssumptionsCard';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
-import { calculateEstimatedValue, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
-
-const INSURANCE_COVERAGE_RATE = 0.8; // Recommended minimum coverage: 80% of replacement value
+import { useDepreciationSettings } from '../context/DepreciationSettingsContext';
+import { calculateDepreciationBreakdown, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
 
 const toAmount = (value) => {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : 0;
-};
-
-const getItemReplacementValue = (item) => {
-  const explicit =
-    item.estimatedReplacementValue ?? item.replacementValue ?? item.estimatedValue;
-  if (explicit !== undefined && explicit !== null && explicit !== '') {
-    return toAmount(explicit);
-  }
-  return calculateEstimatedValue(item);
 };
 
 const formatCurrency = (amount) => {
@@ -36,6 +27,8 @@ const formatCurrency = (amount) => {
   const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `$${withCommas}.${decimals}`;
 };
+
+const formatPercent = (fraction) => `${Math.round(fraction * 100)}%`;
 
 const getTodayLabel = () =>
   new Date().toLocaleDateString('en-US', {
@@ -48,17 +41,30 @@ const getTodayLabel = () =>
 export default function DashboardScreen({ navigation }) {
   const { user } = useAuth();
   const { assets } = useAsset();
+  const { depreciationRates, coverageRate } = useDepreciationSettings();
 
   const totalAssets = assets.length;
   const totalPurchaseValue = assets.reduce(
-    (sum, item) => sum + toAmount(item.purchasePrice ?? item.purchaseValue),
+    (sum, item) => sum + Math.max(0, toAmount(item.purchasePrice ?? item.purchaseValue)),
     0,
   );
-  const estimatedReplacementValue = assets.reduce(
-    (sum, item) => sum + getItemReplacementValue(item),
+
+  const breakdowns = assets.map((item) =>
+    calculateDepreciationBreakdown(item, { config: depreciationRates }),
+  );
+
+  // Combined estimated current value and combined estimated replacement value
+  // both sum each asset's depreciated estimate from the calculator.
+  const totalEstimatedCurrentValue = breakdowns.reduce(
+    (sum, item) => sum + item.estimatedCurrentValue,
     0,
   );
-  const requiredInsuranceCoverage = estimatedReplacementValue * INSURANCE_COVERAGE_RATE;
+  const totalReplacementValue = breakdowns.reduce(
+    (sum, item) => sum + item.estimatedCurrentReplacementValue,
+    0,
+  );
+  const suggestedInsuranceCoverage = totalReplacementValue * coverageRate;
+  const coveragePercentLabel = formatPercent(coverageRate);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -81,26 +87,81 @@ export default function DashboardScreen({ navigation }) {
           </View>
 
           <View style={styles.statCard}>
-            <Text style={styles.statLabel}>Total Purchase Value</Text>
+            <Text style={styles.statLabel}>Original Purchase Value</Text>
             <Text style={styles.statValue}>{formatCurrency(totalPurchaseValue)}</Text>
-            <Text style={styles.statHint}>Original cost of assets</Text>
+            <Text style={styles.statHint}>Total purchase value of assets</Text>
           </View>
 
           <View style={styles.statCard}>
-            <Text style={styles.statLabel}>Estimated Replacement Value</Text>
-            <Text style={styles.statValue}>{formatCurrency(estimatedReplacementValue)}</Text>
-            <Text style={styles.statHint}>Current replacement cost</Text>
+            <Text style={styles.statLabel}>Total Replacement Value</Text>
+            <Text style={styles.statValue}>{formatCurrency(totalReplacementValue)}</Text>
+            <Text style={styles.statHint}>Combined estimated values</Text>
           </View>
 
           <View style={[styles.statCard, styles.coverageCard]}>
-            <Text style={[styles.statLabel, styles.coverageLabel]}>Required Insurance Coverage</Text>
+            <Text style={[styles.statLabel, styles.coverageLabel]}>Suggested Coverage</Text>
             <Text style={[styles.statValue, styles.coverageValue]}>
-              {formatCurrency(requiredInsuranceCoverage)}
+              {formatCurrency(suggestedInsuranceCoverage)}
             </Text>
-            <Text style={styles.coverageHint}>80% of replacement value</Text>
+            <Text style={styles.coverageHint}>{coveragePercentLabel} of replacement value</Text>
           </View>
         </View>
-        <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Value &amp; Coverage Summary</Text>
+
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Original purchase value (all assets)</Text>
+            <Text style={styles.summaryValue}>{formatCurrency(totalPurchaseValue)}</Text>
+          </View>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Estimated current value (all assets)</Text>
+            <Text style={styles.summaryValue}>
+              {formatCurrency(totalEstimatedCurrentValue)}
+            </Text>
+          </View>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>Total replacement value</Text>
+            <Text style={styles.summaryValue}>{formatCurrency(totalReplacementValue)}</Text>
+          </View>
+          <View style={[styles.summaryRow, styles.summaryTotalRow]}>
+            <Text style={styles.summaryTotalLabel}>
+              Suggested insurance coverage ({coveragePercentLabel})
+            </Text>
+            <Text style={styles.summaryTotalValue}>
+              {formatCurrency(suggestedInsuranceCoverage)}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>How This Is Calculated</Text>
+          <Text style={styles.explanationText}>
+            1. Each asset&apos;s estimated current value starts from its original purchase price and subtracts age-based depreciation:
+          </Text>
+          <View style={styles.formulaBox}>
+            <Text style={styles.formulaText}>
+              Estimated value = Purchase price × (1 − min(Annual rate × Age in years, Max depreciation limit))
+            </Text>
+          </View>
+          <Text style={styles.explanationText}>
+            2. Depreciation stops increasing once an asset reaches its category&apos;s maximum depreciation limit, and estimated values never go below $0.00.
+          </Text>
+          <Text style={styles.explanationText}>
+            3. Total replacement value ({formatCurrency(totalReplacementValue)}) combines the estimated replacement values of all {totalAssets} {totalAssets === 1 ? 'asset' : 'assets'}. Under this model, each asset&apos;s estimated replacement value equals its depreciated estimated current value today.
+          </Text>
+          <Text style={styles.explanationText}>
+            4. Suggested insurance coverage uses the combined estimated replacement values:
+          </Text>
+          <View style={styles.formulaBox}>
+            <Text style={styles.formulaText}>
+              {formatCurrency(totalReplacementValue)} × {coveragePercentLabel} = {formatCurrency(suggestedInsuranceCoverage)}
+            </Text>
+          </View>
+          <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
+        </View>
+
+        <DepreciationAssumptionsCard />
 
         <View style={styles.actionsSection}>
           <Text style={styles.sectionTitle}>Manage your inventory</Text>
@@ -178,13 +239,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     rowGap: spacing.md,
-    marginBottom: spacing.sm,
-  },
-  disclaimerText: {
-    fontSize: fontSizes.xs,
-    lineHeight: 18,
-    color: colors.mutedText,
-    marginBottom: spacing.lg,
+    marginBottom: spacing.md,
   },
   statCard: {
     width: '48.5%',
@@ -229,12 +284,13 @@ const styles = StyleSheet.create({
     color: colors.primary,
     opacity: 0.85,
   },
-  actionsSection: {
+  card: {
     backgroundColor: colors.card,
     borderRadius: borderRadius.lg,
     padding: spacing.lg,
     borderWidth: 1,
     borderColor: colors.border,
+    marginBottom: spacing.lg,
     ...shadows.card,
   },
   sectionTitle: {
@@ -242,6 +298,82 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.semibold,
     color: colors.text,
     marginBottom: spacing.md,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  summaryLabel: {
+    flex: 1.3,
+    fontSize: fontSizes.sm,
+    color: colors.mutedText,
+    paddingRight: spacing.sm,
+  },
+  summaryValue: {
+    flex: 1,
+    fontSize: fontSizes.md,
+    fontWeight: fontWeights.semibold,
+    color: colors.text,
+    textAlign: 'right',
+  },
+  summaryTotalRow: {
+    borderBottomWidth: 0,
+    backgroundColor: colors.primaryLight,
+    borderRadius: borderRadius.md,
+    paddingHorizontal: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  summaryTotalLabel: {
+    flex: 1.3,
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.primary,
+    paddingRight: spacing.sm,
+  },
+  summaryTotalValue: {
+    flex: 1,
+    fontSize: fontSizes.lg,
+    fontWeight: fontWeights.bold,
+    color: colors.primary,
+    textAlign: 'right',
+  },
+  explanationText: {
+    fontSize: fontSizes.sm,
+    lineHeight: 21,
+    color: colors.text,
+    marginBottom: spacing.sm,
+  },
+  formulaBox: {
+    backgroundColor: colors.background,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  formulaText: {
+    fontSize: fontSizes.sm,
+    lineHeight: 21,
+    fontWeight: fontWeights.medium,
+    color: colors.primary,
+  },
+  disclaimerText: {
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
+    marginTop: spacing.xs,
+  },
+  actionsSection: {
+    backgroundColor: colors.card,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.card,
   },
   buttonRow: {
     flexDirection: 'row',
