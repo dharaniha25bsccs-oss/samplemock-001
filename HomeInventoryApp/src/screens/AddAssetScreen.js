@@ -5,12 +5,15 @@ import {
   ScrollView,
   View,
   Text,
+  Image,
   Pressable,
+  Alert,
   StyleSheet,
   StatusBar,
   Keyboard,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppTextInput from '../components/AppTextInput';
 import AppButton from '../components/AppButton';
@@ -30,6 +33,7 @@ const INITIAL_FORM = {
   purchaseDate: '',
   condition: '',
   description: '',
+  imageUri: '',
 };
 
 const loadStoredAssets = async () => {
@@ -65,6 +69,71 @@ export default function AddAssetScreen({ navigation }) {
       delete next[field];
       return next;
     });
+  };
+
+  const showImagePickerOptions = () => {
+    Keyboard.dismiss();
+    const options = [
+      { text: 'Take Photo', onPress: takePhoto },
+      { text: 'Choose from Gallery', onPress: pickFromGallery },
+    ];
+    if (form.imageUri) {
+      options.push({ text: 'Remove Photo', style: 'destructive', onPress: removeImage });
+    }
+    options.push({ text: 'Cancel', style: 'cancel' });
+    Alert.alert(form.imageUri ? 'Update Photo' : 'Add Photo', 'Photograph your asset or choose an image from your gallery.', options);
+  };
+
+  const takePhoto = async () => {
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Camera permission needed', 'Allow camera access to photograph your asset.');
+        return;
+      }
+
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.7,
+      });
+
+      if (!result.canceled && result.assets?.length) {
+        updateField('imageUri', result.assets[0].uri);
+      }
+    } catch (error) {
+      console.error('Camera error:', error);
+      Alert.alert('Camera unavailable', 'Could not open the camera on this device.');
+    }
+  };
+
+  const pickFromGallery = async () => {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Photo library permission needed', 'Allow photo library access to select an image.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.7,
+      });
+
+      if (!result.canceled && result.assets?.length) {
+        updateField('imageUri', result.assets[0].uri);
+      }
+    } catch (error) {
+      console.error('Image picker error:', error);
+      Alert.alert('Could not open gallery', 'Please try again.');
+    }
+  };
+
+  const removeImage = () => {
+    updateField('imageUri', '');
   };
 
   const validate = () => {
@@ -112,7 +181,7 @@ export default function AddAssetScreen({ navigation }) {
       purchaseDate: form.purchaseDate.trim(),
       condition: form.condition,
       description: form.description.trim(),
-      imageUri: '',
+      imageUri: form.imageUri,
       createdAt: new Date().toISOString(),
     };
 
@@ -161,6 +230,54 @@ export default function AddAssetScreen({ navigation }) {
           </View>
 
           <View style={styles.card}>
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>Asset photo</Text>
+              {form.imageUri ? (
+                <View style={styles.photoPreviewWrap}>
+                  <Image source={{ uri: form.imageUri }} style={styles.photoPreview} resizeMode="cover" />
+                  <View style={styles.photoActions}>
+                    <Pressable
+                      onPress={takePhoto}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retake photo"
+                      style={({ pressed }) => [styles.photoActionButton, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.photoActionText}>Retake</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={pickFromGallery}
+                      accessibilityRole="button"
+                      accessibilityLabel="Replace photo from gallery"
+                      style={({ pressed }) => [styles.photoActionButton, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.photoActionText}>Replace</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={removeImage}
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove photo"
+                      style={({ pressed }) => [styles.photoActionButton, styles.photoRemoveButton, pressed && styles.pressed]}
+                    >
+                      <Text style={[styles.photoActionText, styles.photoRemoveText]}>Remove</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={showImagePickerOptions}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add asset photo"
+                  style={({ pressed }) => [styles.photoPlaceholder, pressed && styles.pressed]}
+                >
+                  <Text style={styles.photoPlaceholderIcon}>📷</Text>
+                  <Text style={styles.photoPlaceholderTitle}>Add a photo</Text>
+                  <Text style={styles.photoPlaceholderHint}>
+                    Photograph furniture, jewellery, electronics or appliances, or choose from your gallery.
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+
             <AppTextInput
               label="Asset name *"
               value={form.assetName}
@@ -380,6 +497,72 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.semibold,
     color: colors.text,
     marginBottom: spacing.sm,
+  },
+  photoPreviewWrap: {
+    borderRadius: borderRadius.md,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  photoPreview: {
+    width: '100%',
+    height: 220,
+    backgroundColor: '#EDF2EF',
+  },
+  photoActions: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    backgroundColor: colors.card,
+  },
+  photoActionButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.xs,
+    borderRightWidth: 1,
+    borderRightColor: colors.border,
+  },
+  photoRemoveButton: {
+    borderRightWidth: 0,
+  },
+  photoActionText: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.primary,
+  },
+  photoRemoveText: {
+    color: colors.danger,
+  },
+  photoPlaceholder: {
+    minHeight: 180,
+    borderRadius: borderRadius.md,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#BFD8CC',
+    backgroundColor: colors.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  photoPlaceholderIcon: {
+    fontSize: 30,
+    marginBottom: spacing.xs,
+  },
+  photoPlaceholderTitle: {
+    fontSize: fontSizes.md,
+    fontWeight: fontWeights.semibold,
+    color: colors.primary,
+    marginBottom: spacing.xs,
+  },
+  photoPlaceholderHint: {
+    fontSize: fontSizes.sm,
+    lineHeight: 20,
+    color: colors.mutedText,
+    textAlign: 'center',
   },
   chipRow: {
     flexDirection: 'row',
