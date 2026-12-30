@@ -16,7 +16,7 @@ import { useAsset } from '../context/AssetContext';
 const CATEGORIES = ['All', 'Furniture', 'Jewellery', 'Electronics', 'Appliances'];
 
 export default function MyAssetsScreen({ navigation }) {
-  const { assets, isLoading } = useAsset();
+  const { assets, isLoading, error, refreshAssets, clearError } = useAsset();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
 
@@ -70,6 +70,28 @@ export default function MyAssetsScreen({ navigation }) {
 
         <Text style={styles.title}>My Assets</Text>
         <Text style={styles.subtitle}>Manage and track your registered household belongings.</Text>
+
+        {error ? (
+          <View style={styles.errorBanner} accessibilityRole="alert">
+            <Text style={styles.errorBannerText}>{error}</Text>
+            <View style={styles.errorBannerActions}>
+              <Pressable
+                onPress={() => refreshAssets()}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.errorBannerButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.errorBannerButtonText}>Retry</Text>
+              </Pressable>
+              <Pressable
+                onPress={clearError}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.errorBannerButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.errorBannerButtonText}>Dismiss</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
 
         <View style={styles.searchContainer}>
           <Text style={styles.searchIcon}>🔍</Text>
@@ -189,6 +211,34 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.mutedText,
     marginBottom: spacing.md,
+  },
+  errorBanner: {
+    backgroundColor: '#FDECEC',
+    borderWidth: 1,
+    borderColor: '#F5B5B5',
+    borderRadius: borderRadius.md,
+    padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  errorBannerText: {
+    fontSize: fontSizes.sm,
+    lineHeight: 20,
+    color: colors.danger,
+  },
+  errorBannerActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginTop: spacing.xs,
+  },
+  errorBannerButton: {
+    paddingVertical: 4,
+    paddingHorizontal: spacing.sm,
+    marginLeft: spacing.xs,
+  },
+  errorBannerButtonText: {
+    fontSize: fontSizes.sm,
+    fontWeight: fontWeights.semibold,
+    color: colors.danger,
   },
   searchContainer: {
     flexDirection: 'row',

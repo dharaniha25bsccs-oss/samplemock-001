@@ -4,19 +4,21 @@ import React, {
   useContext,
   useEffect,
   useReducer,
-  useRef,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { sampleAssets } from '../utils/sampleAssets';
+import { useAuth } from './AuthContext';
 
-const ASSETS_STORAGE_KEY = '@homeinventory/assets';
+// Each user gets an isolated storage bucket keyed by their user id.
+export const getAssetsStorageKey = (userId) =>
+  `@homeinventory/assets/${encodeURIComponent(String(userId))}`;
 
 export const ASSET_ACTIONS = {
   ADD_ASSET: 'ADD_ASSET',
   UPDATE_ASSET: 'UPDATE_ASSET',
   DELETE_ASSET: 'DELETE_ASSET',
-  SET_ASSETS: 'SET_ASSETS',
-  SET_LOADING: 'SET_LOADING',
+  HYDRATE_START: 'HYDRATE_START',
+  HYDRATE_SUCCESS: 'HYDRATE_SUCCESS',
+  HYDRATE_ERROR: 'HYDRATE_ERROR',
   SET_ERROR: 'SET_ERROR',
 };
 
@@ -24,6 +26,11 @@ const initialState = {
   assets: [],
   isLoading: true,
   error: null,
+  // The user id currently selected (state is cleared immediately when it changes).
+  userId: null,
+  // Only set once that user's stored assets were read successfully; gates auto-save
+  // so a failed read never overwrites existing data with an empty list.
+  loadedUserId: null,
 };
 
 export function assetsReducer(state, action) {
@@ -54,34 +61,68 @@ export function assetsReducer(state, action) {
         error: null,
       };
 
-    case ASSET_ACTIONS.SET_ASSETS:
+    case ASSET_ACTIONS.HYDRATE_START: {
+      const { userId } = action.payload;
       return {
         ...state,
-        assets: Array.isArray(action.payload) ? action.payload : [],
+        userId,
+        loadedUserId: null,
+        // Clear immediately when switching users or logging out so no data leaks.
+        assets: [],
+        isLoading: Boolean(userId),
+        error: null,
+      };
+    }
+
+    case ASSET_ACTIONS.HYDRATE_SUCCESS: {
+      const { userId, assets } = action.payload;
+      if (state.userId !== userId) return state;
+      return {
+        ...state,
+        assets: Array.isArray(assets) ? assets : [],
+        loadedUserId: userId,
         isLoading: false,
         error: null,
       };
+    }
 
-    case ASSET_ACTIONS.SET_LOADING:
-      return { ...state, isLoading: action.payload };
+    case ASSET_ACTIONS.HYDRATE_ERROR: {
+      const { userId, error } = action.payload;
+      if (state.userId !== userId) return state;
+      return {
+        ...state,
+        assets: [],
+        loadedUserId: null,
+        isLoading: false,
+        error,
+      };
+    }
 
     case ASSET_ACTIONS.SET_ERROR:
-      return { ...state, error: action.payload, isLoading: false };
+      return { ...state, error: action.payload };
 
     default:
       return state;
   }
 }
 
-const loadStoredAssets = async () => {
-  const rawAssets = await AsyncStorage.getItem(ASSETS_STORAGE_KEY);
-  if (!rawAssets) return sampleAssets;
-  const parsed = JSON.parse(rawAssets);
-  return Array.isArray(parsed) ? parsed : sampleAssets;
-};
+const readUserAssets = async (userId) => {
+  const rawAssets = await AsyncStorage.getItem(getAssetsStorageKey(userId));
+  if (!rawAssets) return [];
 
-const persistAssets = (assets) =>
-  AsyncStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(assets));
+  try {
+    const parsed = JSON.parse(rawAssets);
+    if (!Array.isArray(parsed)) {
+      throw new Error('Stored assets value is not an array');
+    }
+    return parsed.filter((item) => item && typeof item === 'object');
+  } catch (parseError) {
+    console.warn('Corrupted asset storage, starting fresh for user:', userId, parseError);
+    // Overwrite corrupted payload with a clean list so future saves succeed.
+    await AsyncStorage.setItem(getAssetsStorageKey(userId), JSON.stringify([])).catch(() => {});
+    return [];
+  }
+};
 
 const createAssetId = () =>
   `asset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -89,108 +130,110 @@ const createAssetId = () =>
 const AssetContext = createContext(null);
 
 export function AssetProvider({ children }) {
+  const { user } = useAuth();
+  const userId = user?.id ? String(user.id) : null;
   const [state, dispatch] = useReducer(assetsReducer, initialState);
-  // Keep a mutable ref so async actions never read a stale asset list.
-  const stateRef = useRef(state);
+
+  // Load the logged-in user's assets after login, logout, or session restore.
+  const loadAssets = useCallback(async (targetUserId, isCancelled = () => false) => {
+    dispatch({ type: ASSET_ACTIONS.HYDRATE_START, payload: { userId: targetUserId } });
+
+    if (!targetUserId) {
+      return;
+    }
+
+    try {
+      const storedAssets = await readUserAssets(targetUserId);
+      if (!isCancelled()) {
+        dispatch({
+          type: ASSET_ACTIONS.HYDRATE_SUCCESS,
+          payload: { userId: targetUserId, assets: storedAssets },
+        });
+      }
+    } catch (error) {
+      console.error('Failed to load assets from storage:', error);
+      if (!isCancelled()) {
+        dispatch({
+          type: ASSET_ACTIONS.HYDRATE_ERROR,
+          payload: {
+            userId: targetUserId,
+            error: 'Could not load your saved assets from storage. Tap Retry to try again.',
+          },
+        });
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
+    let cancelled = false;
+    loadAssets(userId, () => cancelled);
 
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, loadAssets]);
+
+  // Save changes automatically whenever this user's asset list changes after hydration.
   useEffect(() => {
-    let isMounted = true;
+    if (!userId || state.loadedUserId !== userId || state.isLoading) return undefined;
 
-    const hydrateAssets = async () => {
+    let cancelled = false;
+    const storageKey = getAssetsStorageKey(userId);
+
+    const persist = async () => {
       try {
-        const storedAssets = await loadStoredAssets();
-        if (isMounted) {
-          dispatch({ type: ASSET_ACTIONS.SET_ASSETS, payload: storedAssets });
-        }
+        await AsyncStorage.setItem(storageKey, JSON.stringify(state.assets));
       } catch (error) {
-        console.error('Failed to load assets:', error);
-        if (isMounted) {
+        console.error('Failed to save assets to storage:', error);
+        if (!cancelled) {
           dispatch({
             type: ASSET_ACTIONS.SET_ERROR,
-            payload: 'Could not load your assets.',
+            payload: 'Could not save your latest changes to storage. Please check device storage and try again.',
           });
         }
       }
     };
 
-    hydrateAssets();
+    persist();
 
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
-  }, []);
+  }, [userId, state.loadedUserId, state.isLoading, state.assets]);
 
-  const addAsset = useCallback(async (assetInput = {}) => {
+  const addAsset = useCallback((assetInput = {}) => {
     const newAsset = {
       ...assetInput,
       id: assetInput.id || createAssetId(),
       createdAt: assetInput.createdAt || new Date().toISOString(),
     };
-    const nextAssets = [newAsset, ...stateRef.current.assets];
-
-    stateRef.current = { ...stateRef.current, assets: nextAssets };
     dispatch({ type: ASSET_ACTIONS.ADD_ASSET, payload: newAsset });
-
-    try {
-      await persistAssets(nextAssets);
-      return { success: true, asset: newAsset };
-    } catch (error) {
-      console.error('Failed to save asset:', error);
-      const message = 'Could not save the asset. Please try again.';
-      dispatch({ type: ASSET_ACTIONS.SET_ERROR, payload: message });
-      return { success: false, error: message };
-    }
+    return { success: true, asset: newAsset };
   }, []);
 
-  const updateAsset = useCallback(async (assetIdOrUpdates, maybeUpdates) => {
+  const updateAsset = useCallback((assetIdOrUpdates, maybeUpdates) => {
     const updates =
       typeof assetIdOrUpdates === 'object' && assetIdOrUpdates !== null
         ? assetIdOrUpdates
         : { ...maybeUpdates, id: assetIdOrUpdates };
-    const assetId = updates.id;
 
-    if (!assetId) {
+    if (!updates.id) {
       return { success: false, error: 'Asset id is required.' };
     }
 
-    const nextAssets = stateRef.current.assets.map((asset) =>
-      asset.id === assetId ? { ...asset, ...updates, id: assetId } : asset,
-    );
-
-    stateRef.current = { ...stateRef.current, assets: nextAssets };
     dispatch({ type: ASSET_ACTIONS.UPDATE_ASSET, payload: updates });
-
-    try {
-      await persistAssets(nextAssets);
-      return { success: true };
-    } catch (error) {
-      console.error('Failed to update asset:', error);
-      const message = 'Could not update the asset. Please try again.';
-      dispatch({ type: ASSET_ACTIONS.SET_ERROR, payload: message });
-      return { success: false, error: message };
-    }
+    return { success: true };
   }, []);
 
-  const deleteAsset = useCallback(async (assetId) => {
-    const nextAssets = stateRef.current.assets.filter((asset) => asset.id !== assetId);
-
-    stateRef.current = { ...stateRef.current, assets: nextAssets };
+  const deleteAsset = useCallback((assetId) => {
     dispatch({ type: ASSET_ACTIONS.DELETE_ASSET, payload: assetId });
-
-    try {
-      await persistAssets(nextAssets);
-      return { success: true };
-    } catch (error) {
-      console.error('Failed to delete asset:', error);
-      const message = 'Could not delete the asset. Please try again.';
-      dispatch({ type: ASSET_ACTIONS.SET_ERROR, payload: message });
-      return { success: false, error: message };
-    }
+    return { success: true };
   }, []);
+
+  const refreshAssets = useCallback(
+    () => loadAssets(userId),
+    [loadAssets, userId],
+  );
 
   const getAssetById = useCallback(
     (assetId) => state.assets.find((asset) => asset.id === assetId) || null,
@@ -201,11 +244,15 @@ export function AssetProvider({ children }) {
     assets: state.assets,
     isLoading: state.isLoading,
     error: state.error,
+    userId: state.userId,
+    storageKey: userId ? getAssetsStorageKey(userId) : null,
     dispatch,
     addAsset,
     updateAsset,
     deleteAsset,
     getAssetById,
+    refreshAssets,
+    clearError: () => dispatch({ type: ASSET_ACTIONS.SET_ERROR, payload: null }),
   };
 
   return <AssetContext.Provider value={value}>{children}</AssetContext.Provider>;
