@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
+import { calculateEstimatedValue } from '../utils/depreciation';
 
 const CATEGORY_COLORS = {
   Furniture: { backgroundColor: '#F3EBDD', textColor: '#8A5A2B' },
@@ -41,7 +42,8 @@ const getEstimatedCurrentValue = (asset) => {
     const amount = toAmount(candidate);
     if (amount !== null) return amount;
   }
-  return null;
+  if (toAmount(asset.purchasePrice) === null) return null;
+  return calculateEstimatedValue(asset);
 };
 
 export default function AssetCard({ asset, onViewDetails, style }) {

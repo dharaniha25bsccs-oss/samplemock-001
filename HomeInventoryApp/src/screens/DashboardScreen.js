@@ -11,12 +11,22 @@ import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '
 import AppButton from '../components/AppButton';
 import { useAuth } from '../context/AuthContext';
 import { useAsset } from '../context/AssetContext';
+import { calculateEstimatedValue, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
 
 const INSURANCE_COVERAGE_RATE = 0.8; // Recommended minimum coverage: 80% of replacement value
 
 const toAmount = (value) => {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? numeric : 0;
+};
+
+const getItemReplacementValue = (item) => {
+  const explicit =
+    item.estimatedReplacementValue ?? item.replacementValue ?? item.estimatedValue;
+  if (explicit !== undefined && explicit !== null && explicit !== '') {
+    return toAmount(explicit);
+  }
+  return calculateEstimatedValue(item);
 };
 
 const formatCurrency = (amount) => {
@@ -45,8 +55,7 @@ export default function DashboardScreen({ navigation }) {
     0,
   );
   const estimatedReplacementValue = assets.reduce(
-    (sum, item) =>
-      sum + toAmount(item.estimatedReplacementValue ?? item.replacementValue ?? item.estimatedValue),
+    (sum, item) => sum + getItemReplacementValue(item),
     0,
   );
   const requiredInsuranceCoverage = estimatedReplacementValue * INSURANCE_COVERAGE_RATE;
@@ -91,6 +100,7 @@ export default function DashboardScreen({ navigation }) {
             <Text style={styles.coverageHint}>80% of replacement value</Text>
           </View>
         </View>
+        <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
 
         <View style={styles.actionsSection}>
           <Text style={styles.sectionTitle}>Manage your inventory</Text>
@@ -168,7 +178,13 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     rowGap: spacing.md,
-    marginBottom: spacing.xl,
+    marginBottom: spacing.sm,
+  },
+  disclaimerText: {
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
+    marginBottom: spacing.lg,
   },
   statCard: {
     width: '48.5%',

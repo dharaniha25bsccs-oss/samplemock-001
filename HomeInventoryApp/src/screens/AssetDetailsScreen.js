@@ -13,6 +13,7 @@ import {
 import { colors, spacing, borderRadius, shadows, fontSizes, fontWeights } from '../theme/theme';
 import AppButton from '../components/AppButton';
 import { useAsset } from '../context/AssetContext';
+import { calculateEstimatedValue, DEPRECIATION_DISCLAIMER } from '../utils/depreciation';
 
 const CATEGORY_COLORS = {
   Furniture: { backgroundColor: '#F3EBDD', textColor: '#8A5A2B' },
@@ -200,8 +201,14 @@ export default function AssetDetailsScreen({ navigation, route }) {
           <DetailRow label="Serial number" value={asset.serialNumber} />
           <DetailRow label="Purchase price" value={formatCurrency(asset.purchasePrice)} />
           <DetailRow label="Purchase date" value={formatDate(asset.purchaseDate)} />
-          <DetailRow label="Condition" value={asset.condition} isLast />
+          <DetailRow label="Condition" value={asset.condition} />
+          <DetailRow
+            label="Estimated current value"
+            value={formatCurrency(calculateEstimatedValue(asset))}
+            isLast
+          />
         </View>
+        <Text style={styles.disclaimerText}>{DEPRECIATION_DISCLAIMER}</Text>
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Description</Text>
@@ -381,6 +388,14 @@ const styles = StyleSheet.create({
     color: colors.text,
     flex: 1.4,
     textAlign: 'right',
+  },
+  disclaimerText: {
+    fontSize: fontSizes.xs,
+    lineHeight: 18,
+    color: colors.mutedText,
+    marginTop: -spacing.xs,
+    marginBottom: spacing.lg,
+    paddingHorizontal: spacing.xs,
   },
   descriptionText: {
     fontSize: fontSizes.md,
