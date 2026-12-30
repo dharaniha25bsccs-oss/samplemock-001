@@ -303,6 +303,14 @@ export default function ReportScreen({ navigation }) {
                 accessibilityLabel="Copy full report text to clipboard"
               />
             </View>
+            <View style={styles.secondaryActionSpacing}>
+              <AppButton
+                title="Export PDF Report"
+                variant="secondary"
+                onPress={() => navigation.navigate('PdfReport')}
+                accessibilityLabel="Open PDF report export screen"
+              />
+            </View>
             <Pressable
               onPress={() => setGeneratedReport(null)}
               accessibilityRole="button"

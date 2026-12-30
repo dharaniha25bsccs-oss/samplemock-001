@@ -261,6 +261,13 @@ export default function DashboardScreen({ navigation }) {
               />
             </View>
           </View>
+
+          <AppButton
+            title="Export PDF Report"
+            variant="secondary"
+            onPress={() => navigation.navigate('PdfReport')}
+            accessibilityLabel="Generate, preview, save, and share PDF report"
+          />
         </View>
       </ScrollView>
     </SafeAreaView>

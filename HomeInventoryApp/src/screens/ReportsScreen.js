@@ -137,6 +137,18 @@ export default function ReportsScreen({ navigation, route }) {
           Compare furniture, jewellery, electronics, and appliances by count, purchase value, and estimated replacement value.
         </Text>
 
+        <View style={[styles.generatorBanner, styles.pdfBanner]}>
+          <Text style={styles.generatorTitle}>Export a professional PDF report</Text>
+          <Text style={styles.generatorText}>
+            Create a printable PDF with your name, generation date, asset photos, serial numbers, purchase prices, replacement values, totals, and suggested insurance coverage. Preview, save, or share it anytime.
+          </Text>
+          <AppButton
+            title="Export PDF Report"
+            onPress={() => navigation.navigate('PdfReport')}
+            accessibilityLabel="Export professional PDF report with preview, save, and share"
+          />
+        </View>
+
         <View style={styles.generatorBanner}>
           <Text style={styles.generatorTitle}>Need an insurance or theft report?</Text>
           <Text style={styles.generatorText}>
@@ -460,6 +472,9 @@ const styles = StyleSheet.create({
     borderColor: '#BFE0CF',
     marginBottom: spacing.lg,
     ...shadows.sm,
+  },
+  pdfBanner: {
+    backgroundColor: '#F2FAF6',
   },
   generatorTitle: {
     fontSize: fontSizes.lg,
