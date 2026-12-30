@@ -43,23 +43,32 @@ export function assetsReducer(state, action) {
       };
 
     case ASSET_ACTIONS.UPDATE_ASSET: {
-      const updatedAsset = action.payload;
-      if (!updatedAsset || !updatedAsset.id) return state;
+      const payload = action.payload;
+      if (!payload) return state;
+      const assetId = payload.id || payload.assetId;
+      if (!assetId) return state;
+      const fields =
+        payload.updates && typeof payload.updates === 'object' ? payload.updates : payload;
       return {
         ...state,
         assets: state.assets.map((asset) =>
-          asset.id === updatedAsset.id ? { ...asset, ...updatedAsset } : asset,
+          asset.id === assetId ? { ...asset, ...fields, id: assetId } : asset,
         ),
         error: null,
       };
     }
 
-    case ASSET_ACTIONS.DELETE_ASSET:
+    case ASSET_ACTIONS.DELETE_ASSET: {
+      const assetId =
+        action.payload && typeof action.payload === 'object'
+          ? action.payload.id
+          : action.payload;
       return {
         ...state,
-        assets: state.assets.filter((asset) => asset.id !== action.payload),
+        assets: state.assets.filter((asset) => asset.id !== assetId),
         error: null,
       };
+    }
 
     case ASSET_ACTIONS.HYDRATE_START: {
       const { userId } = action.payload;
@@ -221,7 +230,10 @@ export function AssetProvider({ children }) {
       return { success: false, error: 'Asset id is required.' };
     }
 
-    dispatch({ type: ASSET_ACTIONS.UPDATE_ASSET, payload: updates });
+    dispatch({
+      type: ASSET_ACTIONS.UPDATE_ASSET,
+      payload: { ...updates, updatedAt: new Date().toISOString() },
+    });
     return { success: true };
   }, []);
 
